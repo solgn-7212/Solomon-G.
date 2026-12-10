@@ -1,0 +1,463 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Ethiopia Jiret';
+  src: url('/fonts/jiret.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'WashRa';
+  src: url('/fonts/washrasb.ttf') format('truetype');
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'WashRa';
+  src: url('/fonts/washrab.ttf') format('truetype');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: 'Menbere', 'Abyssinica SIL', 'Ethiopia Jiret', 'WashRa', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Menbere', 'Abyssinica SIL', Georgia, serif;
+  --font-display: 'Menbere', 'Abyssinica SIL', 'Ethiopia Jiret', 'WashRa', Georgia, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+  }
+
+  h1, h2, h3, h4, .font-editorial {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ============================================================================
+   ILLUMINATED ETHIOPIAN BRANA MANUSCRIPT THEME (Hareg + Aged Vellum)
+   ============================================================================ */
+
+.brana-desk {
+  background-color: #26180E;
+  background-image:
+    radial-gradient(ellipse at 25% 18%, rgba(162, 108, 48, 0.24) 0%, transparent 55%),
+    radial-gradient(ellipse at 80% 82%, rgba(11, 83, 166, 0.18) 0%, transparent 55%),
+    linear-gradient(135deg, #2D1D11 0%, #1F130B 55%, #28190F 100%);
+}
+
+.brana-page {
+  background-color: #F4E5C2;
+  background-image:
+    radial-gradient(circle at 20% 15%, rgba(255, 252, 240, 0.65) 0%, transparent 55%),
+    linear-gradient(160deg, #FAF2DE 0%, #F4E5C2 54%, #EAD4A2 100%);
+}
+
+.brana-sheet {
+  background-color: #F7ECD0;
+}
+
+/* Classic Ethiopian Brana Hareg Interlace Border (Royal Blue, Gold & Crimson) */
+.hareg-frame {
+  padding: 12px;
+  background-color: #0B53A6;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' fill='%230B53A6'/%3E%3Cpath d='M0 20L20 0L40 20L20 40Z' fill='none' stroke='%23C9973E' stroke-width='2'/%3E%3Cpath d='M10 20L20 10L30 20L20 30Z' fill='%238B1E1E' fill-opacity='0.9' stroke='%23FAF2DE' stroke-width='1.2'/%3E%3Ccircle cx='20' cy='20' r='2.3' fill='%23FAF2DE'/%3E%3Ccircle cx='0' cy='0' r='2.3' fill='%23C9973E'/%3E%3Ccircle cx='40' cy='0' r='2.3' fill='%23C9973E'/%3E%3Ccircle cx='0' cy='40' r='2.3' fill='%23C9973E'/%3E%3Ccircle cx='40' cy='40' r='2.3' fill='%23C9973E'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  box-shadow:
+    inset 0 0 0 1px rgba(201, 151, 62, 0.5),
+    0 24px 50px rgba(10, 7, 4, 0.55);
+}
+
+@media (min-width: 640px) {
+  .hareg-frame {
+    padding: 16px;
+  }
+}
+
+.hareg-band {
+  height: 9px;
+  background-color: #0B53A6;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='10' viewBox='0 0 36 10'%3E%3Crect width='36' height='10' fill='%230B53A6'/%3E%3Cpath d='M0 5L9 0L18 5L9 10ZM18 5L27 0L36 5L27 10Z' fill='none' stroke='%23C9973E' stroke-width='1.3'/%3E%3Ccircle cx='9' cy='5' r='1.7' fill='%238B1E1E'/%3E%3Ccircle cx='27' cy='5' r='1.7' fill='%238B1E1E'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  border-bottom: 1px solid rgba(122, 83, 40, 0.45);
+}
+
+/* Warm Brana Manuscript Parchment Surface & Ink Tokens */
+.manuscript-theme .bg-\[\#FFFDF7\],
+.manuscript-theme .bg-\[\#FFFDF7\]\/95,
+.manuscript-theme .bg-\[\#FFFDF7\]\/90,
+.manuscript-theme .bg-\[\#FFFDF7\]\/85 {
+  background-color: rgba(254, 248, 232, 0.94);
+}
+
+.manuscript-theme .bg-\[\#FBF4E2\],
+.manuscript-theme .bg-\[\#FBF4E2\]\/90,
+.manuscript-theme .bg-\[\#FBF4E2\]\/80,
+.manuscript-theme .bg-\[\#FBF4E2\]\/75,
+.manuscript-theme .bg-\[\#FBF4E2\]\/70,
+.manuscript-theme .bg-\[\#FBF4E2\]\/60 {
+  background-color: rgba(244, 229, 194, 0.92);
+}
+
+.manuscript-theme .bg-\[\#FDF1D6\],
+.manuscript-theme .bg-\[\#FDF1D6\]\/85,
+.manuscript-theme .bg-\[\#FDF1D6\]\/75,
+.manuscript-theme .bg-\[\#FDF1D6\]\/70 {
+  background-color: rgba(242, 224, 182, 0.94);
+}
+
+.manuscript-theme .border-\[\#DFCFAF\],
+.manuscript-theme .border-\[\#D4C29E\] {
+  border-color: rgba(143, 108, 56, 0.36);
+}
+
+.manuscript-theme .divide-\[\#DFCFAF\] > :not(:last-child) {
+  border-color: rgba(143, 108, 56, 0.28);
+}
+
+.manuscript-theme .text-\[\#1F1915\],
+.manuscript-theme .text-\[\#2C241E\],
+.manuscript-theme .text-\[\#3D3329\] {
+  color: #1F1915;
+}
+
+.manuscript-theme .text-\[\#4A3E31\],
+.manuscript-theme .text-\[\#5C4E3D\] {
+  color: #4A3E31;
+}
+
+.manuscript-theme .text-\[\#7D6C57\] {
+  color: #7D6C57;
+}
+
+.manuscript-theme .text-\[\#0B53A6\] {
+  color: #0B53A6;
+}
+
+.manuscript-theme .bg-\[\#0B53A6\] {
+  background-color: #0B53A6;
+}
+
+.manuscript-theme .hover\:bg-\[\#09458B\]:hover {
+  background-color: #09458B;
+}
+
+.manuscript-theme .border-\[\#0B53A6\] {
+  border-color: #0B53A6;
+}
+
+.brana-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #C4AA78 #F4E5C2;
+}
+
+.brana-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.brana-scroll::-webkit-scrollbar-track {
+  background: #F4E5C2;
+  border-radius: 9999px;
+}
+
+.brana-scroll::-webkit-scrollbar-thumb {
+  background-color: #C4AA78;
+  border-radius: 9999px;
+  border: 1.5px solid #F4E5C2;
+}
+
+.brana-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #0B53A6;
+}
+
+progress.brana-meter {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background-color: #DEC590;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+progress.brana-meter::-webkit-progress-bar {
+  background-color: #DEC590;
+  border-radius: 2px;
+}
+
+progress.brana-meter.tone-emerald::-webkit-progress-value {
+  background-color: #059669;
+}
+progress.brana-meter.tone-blue::-webkit-progress-value {
+  background-color: #183A66;
+}
+progress.brana-meter.tone-red::-webkit-progress-value {
+  background-color: #8B1E1E;
+}
+
+progress.brana-meter.tone-emerald::-moz-progress-bar {
+  background-color: #059669;
+}
+progress.brana-meter.tone-blue::-moz-progress-bar {
+  background-color: #183A66;
+}
+progress.brana-meter.tone-red::-moz-progress-bar {
+  background-color: #8B1E1E;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================================
+   PRINT-FRIENDLY OFFICIAL DOCUMENTATION STYLESHEET
+   (Admin Reports, Department Portal Reports & Brana Member Dossier)
+   ============================================================================ */
+
+.print-doc-header,
+.print-doc-footer {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 14mm 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #111827 !important;
+    font-size: 10.5pt !important;
+    line-height: 1.45 !important;
+    scroll-behavior: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Strip web chrome, navigation sidebars, top bars, scrollbars, and shadows */
+  .no-print,
+  .brana-book-spine,
+  .admin-shell aside,
+  .admin-shell header.admin-topbar,
+  .portal-shell aside,
+  .portal-shell header.portal-topbar {
+    display: none !important;
+  }
+
+  .brana-desk,
+  .hareg-frame,
+  .brana-book-outer,
+  .brana-book-inner,
+  .brana-page,
+  .brana-sheet {
+    background: #ffffff !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .admin-shell main,
+  .portal-shell main {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .admin-shell main > div,
+  .portal-shell main > div {
+    border: none !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  /* Reveal official print-only letterhead & signature footer */
+  .print-doc-header {
+    display: block !important;
+    border-bottom: 1.5pt solid #173a67 !important;
+    padding-bottom: 8pt !important;
+    margin-bottom: 12pt !important;
+  }
+
+  .print-doc-footer {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24pt;
+    margin-top: 18pt !important;
+    padding-top: 10pt !important;
+    border-top: 1pt solid #94a3b8 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Admin & Portal Report Views: Crisp White Paper & Official Document Layout */
+  .admin-report-view,
+  .portal-report-view {
+    color: #111827 !important;
+    background: #ffffff !important;
+    width: 100% !important;
+  }
+
+  .admin-report-view *,
+  .portal-report-view * {
+    box-shadow: none !important;
+  }
+
+  .admin-report-view h1,
+  .admin-report-view h2,
+  .admin-report-view h3,
+  .portal-report-view h1,
+  .portal-report-view h2,
+  .portal-report-view h3 {
+    color: #111827 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  /* Expand all scroll/overflow containers so multi-page reports never clip */
+  .admin-report-view .overflow-x-auto,
+  .admin-report-view .overflow-y-auto,
+  .admin-report-view .brana-scroll,
+  .portal-report-view .overflow-x-auto,
+  .portal-report-view .overflow-y-auto,
+  .portal-report-view .brana-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
+
+  /* Prevent KPI cards, chart cards, and ledger items from splitting mid-box */
+  .admin-report-view .print-avoid-break,
+  .portal-report-view .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Official Report Tables */
+  .admin-report-view table,
+  .portal-report-view table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .admin-report-view thead,
+  .portal-report-view thead {
+    display: table-header-group;
+  }
+
+  .admin-report-view tr,
+  .portal-report-view tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .admin-report-view th,
+  .admin-report-view td,
+  .portal-report-view th,
+  .portal-report-view td {
+    border: 0.75pt solid #cbd5e1 !important;
+    padding: 5pt 6pt !important;
+    font-size: 9pt !important;
+    color: #111827 !important;
+    white-space: normal !important;
+    max-width: none !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+  }
+
+  .admin-report-view thead th,
+  .portal-report-view thead th {
+    background-color: #f3ead3 !important;
+    color: #173a67 !important;
+    font-weight: 700 !important;
+  }
+
+  /* Ensure Recharts SVG charts render at full crisp dimensions on paper */
+  .admin-report-view .recharts-responsive-container {
+    width: 100% !important;
+    height: 220px !important;
+    min-height: 220px !important;
+  }
+
+  .admin-report-view .recharts-wrapper,
+  .admin-report-view .recharts-surface {
+    overflow: visible !important;
+  }
+
+  /* Preserved Brana Official Member Dossier Print Styling */
+  .brana-dossier-print {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .brana-dossier-print .brana-dossier-sheet {
+    border: 1.5pt solid #6b4620 !important;
+    background: #fffdf8 !important;
+    padding: 12pt !important;
+  }
+
+  .brana-dossier-print section {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Printable CR80 Student ID Card Sheet (85.6mm x 54mm per card) */
+  .student-id-print-sheet {
+    width: 100% !important;
+    background: #ffffff !important;
+  }
+
+  .student-id-pair-row,
+  .student-id-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .student-id-card {
+    width: 85.6mm !important;
+    height: 54mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+

@@ -1,0 +1,2166 @@
+{
+  "entities": {
+    "Teaching": {
+      "title": "Teaching",
+      "description": "Bilingual spiritual teaching or study article published by the Sunday School.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "summaryAm": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "summaryEn": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "bodyAm": { "type": "string", "minLength": 10, "maxLength": 12000 },
+        "bodyEn": { "type": "string", "minLength": 10, "maxLength": 12000 },
+        "category": {
+          "type": "string",
+          "enum": ["doctrine", "scripture", "history", "christian_life"]
+        },
+        "classLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "subject": {
+          "type": "string",
+          "enum": [
+            "doctrine",
+            "bible_study",
+            "church_history",
+            "geez",
+            "matthew_andemta",
+            "ethiopian_church_history",
+            "world_church_history",
+            "mysteries",
+            "john_andemta_1",
+            "john_andemta_2",
+            "scripture",
+            "christian_ethics",
+            "liturgy_geez"
+          ]
+        },
+        "lessonOrder": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published"]
+        },
+        "linkedDocumentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "linkedExamId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "readingMinutes": { "type": "number" },
+        "publishedDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "featured": { "type": "boolean" },
+        "audioUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https://.*" },
+        "videoUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https://.*" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "titleEn",
+        "summaryAm",
+        "summaryEn",
+        "bodyAm",
+        "bodyEn",
+        "category",
+        "authorName",
+        "readingMinutes",
+        "publishedDate",
+        "featured",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Mezmur": {
+      "title": "Mezmur",
+      "description": "Bilingual Ethiopian Orthodox hymn (Mezmur) entry with lyrics and liturgical season.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "seasonAm": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "seasonEn": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "amlak",
+            "melaekt",
+            "emebetachin",
+            "semaetat",
+            "tsadkan",
+            "nebiyat",
+            "misgana",
+            "timket",
+            "nisiha",
+            "gena",
+            "tinsae",
+            "kidus_mikael",
+            "tsom",
+            "yezewetir",
+            "custom"
+          ]
+        },
+        "customCategoryAm": { "type": "string", "maxLength": 80 },
+        "lyricsAm": { "type": "string", "minLength": 10, "maxLength": 8000 },
+        "lyricsEn": { "type": "string", "minLength": 10, "maxLength": 8000 },
+        "composerAm": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "composerEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "audioUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https://.*" },
+        "videoUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https://.*" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "titleEn",
+        "seasonAm",
+        "seasonEn",
+        "category",
+        "lyricsAm",
+        "lyricsEn",
+        "composerAm",
+        "composerEn",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChurchEvent": {
+      "title": "ChurchEvent",
+      "description": "Weekly Gubae schedule, church feast, pilgrimage, or official Sunday School notice.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "descriptionAm": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "descriptionEn": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "eventDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "timeLabelAm": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "timeLabelEn": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "locationAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "locationEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "eventType": {
+          "type": "string",
+          "enum": ["gubae", "feast", "pilgrimage", "notice"]
+        },
+        "isHighlighted": { "type": "boolean" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "titleEn",
+        "descriptionAm",
+        "descriptionEn",
+        "eventDate",
+        "timeLabelAm",
+        "timeLabelEn",
+        "locationAm",
+        "locationEn",
+        "eventType",
+        "isHighlighted",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberRegistration": {
+      "title": "MemberRegistration",
+      "description": "Sunday School membership application submitted by a prospective student or member.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "ageGroup": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev",
+            "education",
+            "mezmur",
+            "arts",
+            "charity",
+            "general"
+          ]
+        },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "reviewed"]
+        },
+        "applicantUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fullName",
+        "baptismalName",
+        "phone",
+        "email",
+        "ageGroup",
+        "department",
+        "notes",
+        "status",
+        "applicantUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized Sunday School administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "addedByUid",
+        "createdAt"
+      ]
+    },
+    "DepartmentMember": {
+      "title": "DepartmentMember",
+      "description": "Department-scoped authorization record granting a user login access to a specific Mideb 3 department portal.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "department",
+        "roleTitle",
+        "addedByUid",
+        "createdAt"
+      ]
+    },
+    "DeptRecord": {
+      "title": "DeptRecord",
+      "description": "Operational workspace record created inside one of the 7 Category 3 parish departments.",
+      "type": "object",
+      "properties": {
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "recordType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "detailsAm": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "detailsEn": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "status": {
+          "type": "string",
+          "enum": ["planned", "active", "completed", "archived"]
+        },
+        "dateLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "metricLabel": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "authorizedEmails": { "type": "array" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "department",
+        "recordType",
+        "titleAm",
+        "titleEn",
+        "detailsAm",
+        "detailsEn",
+        "status",
+        "dateLabel",
+        "metricLabel",
+        "amount",
+        "ownerName",
+        "authorizedEmails",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Online examination created by Education & Training Department for official class curriculum subjects.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "subject": {
+          "type": "string",
+          "enum": [
+            "doctrine",
+            "bible_study",
+            "church_history",
+            "geez",
+            "matthew_andemta",
+            "ethiopian_church_history",
+            "world_church_history",
+            "mysteries",
+            "john_andemta_1",
+            "john_andemta_2",
+            "scripture",
+            "christian_ethics",
+            "liturgy_geez"
+          ]
+        },
+        "classLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "durationMinutes": { "type": "number" },
+        "scheduledStartAt": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "closed"]
+        },
+        "instructions": { "type": "string", "maxLength": 1000 },
+        "questions": { "type": "array" },
+        "totalPoints": { "type": "number" },
+        "staffEmails": { "type": "array" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "academicYear",
+        "subject",
+        "classLevel",
+        "durationMinutes",
+        "status",
+        "instructions",
+        "questions",
+        "totalPoints",
+        "staffEmails",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExamSubmission": {
+      "title": "ExamSubmission",
+      "description": "Student attempt and auto-graded /100 score for a published Education Department exam.",
+      "type": "object",
+      "properties": {
+        "examId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "examTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "subject": {
+          "type": "string",
+          "enum": [
+            "doctrine",
+            "bible_study",
+            "church_history",
+            "geez",
+            "matthew_andemta",
+            "ethiopian_church_history",
+            "world_church_history",
+            "mysteries",
+            "john_andemta_1",
+            "john_andemta_2",
+            "scripture",
+            "christian_ethics",
+            "liturgy_geez"
+          ]
+        },
+        "classLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "studentEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "answers": { "type": "array" },
+        "rawScore": { "type": "number" },
+        "totalPoints": { "type": "number" },
+        "scoreOutOf100": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "graded"]
+        },
+        "teacherNote": { "type": "string", "maxLength": 500 },
+        "staffEmails": { "type": "array" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "examId",
+        "examTitle",
+        "academicYear",
+        "subject",
+        "classLevel",
+        "studentUid",
+        "studentName",
+        "studentEmail",
+        "answers",
+        "rawScore",
+        "totalPoints",
+        "scoreOutOf100",
+        "status",
+        "teacherNote",
+        "staffEmails",
+        "submittedAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAnnualResult": {
+      "title": "StudentAnnualResult",
+      "description": "Annual class-specific curriculum gradebook transcript (/100 per subject) managed by Education & Training Dept.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentEmail": { "type": "string", "maxLength": 160 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "scores": { "type": "object" },
+        "totalScore": { "type": "number" },
+        "averageOutOf100": { "type": "number" },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "staffEmails": { "type": "array" },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "studentUid",
+        "studentEmail",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "scores",
+        "totalScore",
+        "averageOutOf100",
+        "remarks",
+        "staffEmails",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAccount": {
+      "title": "StudentAccount",
+      "description": "Phone-number and password student registration record with 6-section Ethiopian Orthodox Sunday School dossier requiring Admin approval before opening the book or taking exams.",
+      "type": "object",
+      "properties": {
+        "phoneKey": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 15,
+          "pattern": "^[0-9]+$"
+        },
+        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "firstName": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "fatherName": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "grandfatherName": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "age": { "type": "number" },
+        "ageGroup": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "studyMode": {
+          "type": "string",
+          "enum": ["regular", "distance"]
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev",
+            "general"
+          ]
+        },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "profile": {
+          "type": "object",
+          "description": "Full 6-section Ethiopian Orthodox Sunday School registration dossier (photo, optional contact email, address, emergency contact, family, spiritual info, education, talents, oath & signature)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "approved", "rejected", "archived"]
+        },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "phoneKey",
+        "phone",
+        "passwordSalt",
+        "passwordHash",
+        "firstName",
+        "fatherName",
+        "grandfatherName",
+        "fullName",
+        "baptismalName",
+        "gender",
+        "age",
+        "ageGroup",
+        "department",
+        "notes",
+        "profile",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DepartmentLock": {
+      "title": "DepartmentLock",
+      "description": "Salted SHA-256 secret passcode lock enforced on each of the 7 isolated department workspaces.",
+      "type": "object",
+      "properties": {
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "passcodeSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passcodeHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "department",
+        "passcodeSalt",
+        "passcodeHash",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeptAccessRequest": {
+      "title": "DeptAccessRequest",
+      "description": "Access request submitted by a signed-in staff user for a specific department, approved exclusively by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "department",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentNotification": {
+      "title": "StudentNotification",
+      "description": "Real-time notification broadcast from the Super Admin or an authorized department to students.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 4, "maxLength": 2000 },
+        "senderDepartment": {
+          "type": "string",
+          "enum": [
+            "admin",
+            "teacher",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "targetClassLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "targetDepartment": {
+          "type": "string",
+          "enum": [
+            "all",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["normal", "urgent"]
+        },
+        "isActive": { "type": "boolean" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "message",
+        "senderDepartment",
+        "senderName",
+        "targetClassLevel",
+        "targetDepartment",
+        "priority",
+        "isActive",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Weekly session attendance entry tracked per student ID inside a specific Sunday School department.",
+      "type": "object",
+      "properties": {
+        "department": {
+          "type": "string",
+          "enum": [
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "sessionDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "sessionMonth": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "sessionTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["present", "absent", "late", "excused"]
+        },
+        "notes": { "type": "string", "maxLength": 300 },
+        "staffEmails": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "recordedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "department",
+        "sessionDate",
+        "sessionMonth",
+        "sessionTitle",
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "status",
+        "notes",
+        "staffEmails",
+        "recordedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentDirectoryEntry": {
+      "title": "StudentDirectoryEntry",
+      "description": "Non-PII directory of approved students (name, baptismal name, class level, department, student ID) searchable by authorized department staff.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "studyMode": {
+          "type": "string",
+          "enum": ["regular", "distance"]
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "general",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "approved", "rejected", "archived"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "fullName",
+        "baptismalName",
+        "classLevel",
+        "department",
+        "status",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAlert": {
+      "title": "StudentAlert",
+      "description": "Targeted personal in-portal alert delivered to a specific student (approval welcome, upcoming exam reminder, missing attendance warning, or custom targeted alert).",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "alertType": {
+          "type": "string",
+          "enum": ["welcome", "upcoming_exam", "missing_attendance", "custom"]
+        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 4, "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "senderDepartment": {
+          "type": "string",
+          "enum": [
+            "admin",
+            "teacher",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "alertType",
+        "title",
+        "message",
+        "priority",
+        "senderDepartment",
+        "senderName",
+        "relatedId",
+        "isRead",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailDispatchLog": {
+      "title": "EmailDispatchLog",
+      "description": "Admin-only audit log of automated and manual email and in-portal notification dispatches (registration approvals, upcoming exams, missing attendance alerts).",
+      "type": "object",
+      "properties": {
+        "triggerType": {
+          "type": "string",
+          "enum": ["welcome_approval", "upcoming_exam", "missing_attendance", "manual_broadcast"]
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recipientEmail": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "body": { "type": "string", "minLength": 4, "maxLength": 4000 },
+        "channel": { "type": "string", "enum": ["email", "in_portal", "both"] },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["sent", "logged_no_smtp", "no_email_on_file", "failed"]
+        },
+        "providerMessage": { "type": "string", "maxLength": 400 },
+        "triggeredByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "triggerType",
+        "recipientUid",
+        "recipientName",
+        "recipientEmail",
+        "subject",
+        "body",
+        "channel",
+        "deliveryStatus",
+        "providerMessage",
+        "triggeredByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LibraryDocument": {
+      "title": "LibraryDocument",
+      "description": "Publicly searchable digital library document (spiritual teaching, liturgical study guide, or historical text) downloadable as PDF.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "summaryAm": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "summaryEn": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "contentAm": { "type": "string", "minLength": 10, "maxLength": 20000 },
+        "category": {
+          "type": "string",
+          "enum": ["spiritual_teaching", "liturgical_guide", "historical_text"]
+        },
+        "classLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "publishedYear": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "pageCount": { "type": "number" },
+        "sourceLabel": { "type": "string", "maxLength": 160 },
+        "pdfUrl": { "type": "string", "maxLength": 500 },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "titleEn",
+        "summaryAm",
+        "summaryEn",
+        "contentAm",
+        "category",
+        "classLevel",
+        "authorName",
+        "publishedYear",
+        "pageCount",
+        "sourceLabel",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentCertificate": {
+      "title": "StudentCertificate",
+      "description": "Official class promotion, completion, or excellence certificate issued by Education & Training Dept or Super Admin.",
+      "type": "object",
+      "properties": {
+        "certificateCode": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "academicYear": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "fromClassLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "toClassLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult", "graduated"]
+        },
+        "certType": {
+          "type": "string",
+          "enum": ["promotion", "completion", "excellence", "service"]
+        },
+        "averageScore": { "type": "number" },
+        "rankLabel": { "type": "string", "maxLength": 60 },
+        "remarks": { "type": "string", "maxLength": 600 },
+        "issuedByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "issuedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "issuedDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "certificateCode",
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "academicYear",
+        "fromClassLevel",
+        "toClassLevel",
+        "certType",
+        "averageScore",
+        "rankLabel",
+        "remarks",
+        "issuedByName",
+        "issuedByUid",
+        "issuedDate",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Oral exam, memorization task, homework, or project created for a Sunday School class level.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "descriptionAm": { "type": "string", "minLength": 4, "maxLength": 3000 },
+        "taskType": {
+          "type": "string",
+          "enum": ["oral_exam", "memorization", "homework", "project"]
+        },
+        "classLevel": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "subjectLabel": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "dueDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "maxScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "titleEn",
+        "descriptionAm",
+        "taskType",
+        "classLevel",
+        "subjectLabel",
+        "dueDate",
+        "maxScore",
+        "status",
+        "authorName",
+        "authorId",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssignmentSubmission": {
+      "title": "AssignmentSubmission",
+      "description": "Student response and teacher grade/feedback for an oral exam, memorization task, or assignment, keyed by {assignmentId}_{studentUid}.",
+      "type": "object",
+      "properties": {
+        "assignmentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignmentTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "taskType": {
+          "type": "string",
+          "enum": ["oral_exam", "memorization", "homework", "project"]
+        },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "responseText": { "type": "string", "maxLength": 4000 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["submitted", "graded"] },
+        "teacherFeedback": { "type": "string", "maxLength": 1000 },
+        "gradedByUid": { "type": "string", "maxLength": 128 },
+        "gradedByName": { "type": "string", "maxLength": 120 },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "assignmentId",
+        "assignmentTitle",
+        "taskType",
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "responseText",
+        "score",
+        "maxScore",
+        "status",
+        "teacherFeedback",
+        "gradedByUid",
+        "gradedByName",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberContribution": {
+      "title": "MemberContribution",
+      "description": "Member monthly dues, feast contributions, or charity offerings recorded with sequential official receipt number.",
+      "type": "object",
+      "properties": {
+        "receiptNumber": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["monthly_dues", "charity_offering", "feast_contribution", "building_support", "other"]
+        },
+        "monthLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "amountEtb": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "telebirr", "bank_transfer", "other"]
+        },
+        "paidDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "receiptNumber",
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "category",
+        "monthLabel",
+        "amountEtb",
+        "paymentMethod",
+        "paidDate",
+        "notes",
+        "recordedByName",
+        "recordedByUid",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolExpense": {
+      "title": "SchoolExpense",
+      "description": "Sunday School operational expenses (teaching materials, feasts, charity aid, Mezmur equipment, maintenance) recorded by Finance & Property Dept and Super Admin.",
+      "type": "object",
+      "properties": {
+        "voucherNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "teaching_materials",
+            "feast_gubae",
+            "charity_aid",
+            "mezmur_equipment",
+            "maintenance_utility",
+            "other"
+          ]
+        },
+        "amountEtb": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "telebirr", "bank_transfer", "other"]
+        },
+        "expenseDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "recordedByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "voucherNumber",
+        "title",
+        "category",
+        "amountEtb",
+        "paymentMethod",
+        "expenseDate",
+        "notes",
+        "recordedByName",
+        "recordedByUid",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SpiritualQuestion": {
+      "title": "SpiritualQuestion",
+      "description": "Spiritual/doctrinal question submitted by an approved student and answered by Education & Training staff, optionally published to the Knowledge Base FAQ.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["doctrine", "scripture", "liturgy", "spiritual_life", "church_history"]
+        },
+        "questionTitle": { "type": "string", "minLength": 4, "maxLength": 180 },
+        "questionBody": { "type": "string", "minLength": 8, "maxLength": 2000 },
+        "isAnonymous": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "answered"] },
+        "answerBody": { "type": "string", "maxLength": 4000 },
+        "answeredByName": { "type": "string", "maxLength": 120 },
+        "answeredByUid": { "type": "string", "maxLength": 128 },
+        "isPublicFaq": { "type": "boolean" },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "classLevel",
+        "category",
+        "questionTitle",
+        "questionBody",
+        "isAnonymous",
+        "status",
+        "answerBody",
+        "answeredByName",
+        "answeredByUid",
+        "isPublicFaq",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherRecord": {
+      "title": "TeacherRecord",
+      "description": "Authorized Sunday School teacher profile keyed by Google Auth UID, specifying assigned classes (kedamay–rabay) and curriculum subjects.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "specialization": { "type": "string", "maxLength": 160 },
+        "assignedClasses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "enum": ["kedamay", "kaelay", "salsay", "rabay"]
+          }
+        },
+        "assignedSubjects": {
+          "type": "array",
+          "maxItems": 13,
+          "items": {
+            "type": "string",
+            "enum": [
+              "doctrine",
+              "bible_study",
+              "church_history",
+              "geez",
+              "matthew_andemta",
+              "ethiopian_church_history",
+              "world_church_history",
+              "mysteries",
+              "john_andemta_1",
+              "john_andemta_2",
+              "scripture",
+              "christian_ethics",
+              "liturgy_geez"
+            ]
+          }
+        },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "baptismalName",
+        "phone",
+        "specialization",
+        "assignedClasses",
+        "assignedSubjects",
+        "status",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherAccessRequest": {
+      "title": "TeacherAccessRequest",
+      "description": "Self-service teacher portal access request submitted by a Google-authenticated user and reviewed by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "specialization": { "type": "string", "maxLength": 160 },
+        "assignedClasses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "enum": ["kedamay", "kaelay", "salsay", "rabay"]
+          }
+        },
+        "assignedSubjects": {
+          "type": "array",
+          "maxItems": 13,
+          "items": {
+            "type": "string",
+            "enum": [
+              "doctrine",
+              "bible_study",
+              "church_history",
+              "geez",
+              "matthew_andemta",
+              "ethiopian_church_history",
+              "world_church_history",
+              "mysteries",
+              "john_andemta_1",
+              "john_andemta_2",
+              "scripture",
+              "christian_ethics",
+              "liturgy_geez"
+            ]
+          }
+        },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "baptismalName",
+        "phone",
+        "specialization",
+        "assignedClasses",
+        "assignedSubjects",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherAccount": {
+      "title": "TeacherAccount",
+      "description": "Phone-number and password teacher account keyed by tea_{phoneKey}; created with pending status and profile details, approved by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fatherName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "grandfatherName": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "age": { "type": "integer", "minimum": 15, "maximum": 100 },
+        "educationLevel": { "type": "string", "maxLength": 120 },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "experienceYears": { "type": "integer", "minimum": 0, "maximum": 80 },
+        "previousServiceChurch": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 160 },
+        "assignedClasses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "enum": ["kedamay", "kaelay", "salsay", "rabay"]
+          }
+        },
+        "assignedSubjects": {
+          "type": "array",
+          "maxItems": 13,
+          "items": {
+            "type": "string",
+            "enum": [
+              "doctrine",
+              "bible_study",
+              "church_history",
+              "geez",
+              "matthew_andemta",
+              "ethiopian_church_history",
+              "world_church_history",
+              "mysteries",
+              "john_andemta_1",
+              "john_andemta_2",
+              "scripture",
+              "christian_ethics",
+              "liturgy_geez"
+            ]
+          }
+        },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "inactive"] },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "phoneKey",
+        "phone",
+        "passwordSalt",
+        "passwordHash",
+        "firstName",
+        "fatherName",
+        "grandfatherName",
+        "fullName",
+        "baptismalName",
+        "gender",
+        "age",
+        "educationLevel",
+        "specialization",
+        "experienceYears",
+        "previousServiceChurch",
+        "email",
+        "address",
+        "assignedClasses",
+        "assignedSubjects",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PinResetRequest": {
+      "title": "PinResetRequest",
+      "description": "Self-service PIN reset request submitted by a registered student or teacher phone account, resolved by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "accountRole": { "type": "string", "enum": ["student", "teacher"] },
+        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "requesterName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "dismissed"] },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountRole",
+        "phoneKey",
+        "phone",
+        "requesterName",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassTimetableEntry": {
+      "title": "ClassTimetableEntry",
+      "description": "Weekly class timetable entry per class level and day type (Saturday, Sunday, or Biweekly Distance Sunday).",
+      "type": "object",
+      "properties": {
+        "classLevel": { "type": "string", "enum": ["kedamay", "kaelay", "salsay", "rabay"] },
+        "dayType": { "type": "string", "enum": ["saturday", "sunday", "distance_sunday"] },
+        "startTime": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "endTime": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "subjectLabel": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "roomLabel": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "classLevel",
+        "dayType",
+        "startTime",
+        "endTime",
+        "subjectLabel",
+        "teacherName",
+        "roomLabel",
+        "notes",
+        "authorId",
+        "authorName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AbsenceRequest": {
+      "title": "AbsenceRequest",
+      "description": "Advance student absence excuse request reviewed by Sunday School teachers or administrators.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": { "type": "string", "enum": ["kedamay", "kaelay", "salsay", "rabay"] },
+        "studyMode": { "type": "string", "enum": ["regular", "distance"] },
+        "absenceDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dayType": { "type": "string", "enum": ["saturday", "sunday", "distance_sunday"] },
+        "reasonCategory": { "type": "string", "enum": ["illness", "family", "school_exam", "travel", "other"] },
+        "reasonText": { "type": "string", "minLength": 4, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "staffNote": { "type": "string", "maxLength": 400 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "staffEmails": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "studyMode",
+        "absenceDate",
+        "dayType",
+        "reasonCategory",
+        "reasonText",
+        "status",
+        "staffNote",
+        "reviewedByUid",
+        "reviewedByName",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceRosterEntry": {
+      "title": "ServiceRosterEntry",
+      "description": "Weekly rotating Sunday School service duty assignment (mezmur choir, scripture reader, hospitality, prayer lead, cleanup/setup).",
+      "type": "object",
+      "properties": {
+        "dutyDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dayType": { "type": "string", "enum": ["saturday", "sunday", "distance_sunday"] },
+        "classLevel": { "type": "string", "enum": ["all", "kedamay", "kaelay", "salsay", "rabay"] },
+        "dutyRole": { "type": "string", "enum": ["mezmur_choir", "scripture_reader", "hospitality", "prayer_lead", "cleanup_setup", "other"] },
+        "dutyTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "assignedNames": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dutyDate",
+        "dayType",
+        "classLevel",
+        "dutyRole",
+        "dutyTitle",
+        "assignedNames",
+        "notes",
+        "authorId",
+        "authorName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PropertyItem": {
+      "title": "PropertyItem",
+      "description": "Physical Sunday School library book, liturgical vestment, mezmur instrument, or media equipment inventory item.",
+      "type": "object",
+      "properties": {
+        "itemCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["spiritual_book", "mezmur_instrument", "liturgical_vestment", "electronics_media", "other"] },
+        "totalQuantity": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "availableQuantity": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "location": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "itemCode",
+        "name",
+        "category",
+        "totalQuantity",
+        "availableQuantity",
+        "location",
+        "notes",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PropertyLoan": {
+      "title": "PropertyLoan",
+      "description": "Borrowing and return record for Sunday School physical library books and property items.",
+      "type": "object",
+      "properties": {
+        "loanCode": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["spiritual_book", "mezmur_instrument", "liturgical_vestment", "electronics_media", "other"] },
+        "quantity": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "borrowerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "borrowerPhone": { "type": "string", "maxLength": 24 },
+        "borrowerUid": { "type": "string", "maxLength": 128 },
+        "borrowDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dueDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "returnDate": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["borrowed", "returned", "lost"] },
+        "returnCondition": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "recordedByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffEmails": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "loanCode",
+        "itemId",
+        "itemName",
+        "category",
+        "quantity",
+        "borrowerName",
+        "borrowerPhone",
+        "borrowerUid",
+        "borrowDate",
+        "dueDate",
+        "returnDate",
+        "status",
+        "returnCondition",
+        "notes",
+        "recordedByName",
+        "recordedByUid",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentDelegate": {
+      "title": "StudentDelegate",
+      "description": "Delegated student class monitor profile (non-PII) granting scoped class-level helper permissions while keeping student identity.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^stu_[0-9]{9,15}$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": { "type": "string", "enum": ["kedamay", "kaelay", "salsay", "rabay"] },
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "canTakeAttendance": { "type": "boolean" },
+        "canReviewExcuses": { "type": "boolean" },
+        "canSendClassAlerts": { "type": "boolean" },
+        "canLogClassReport": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "titleAm",
+        "canTakeAttendance",
+        "canReviewExcuses",
+        "canSendClassAlerts",
+        "canLogClassReport",
+        "status",
+        "assignedByUid",
+        "assignedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassSessionLog": {
+      "title": "ClassSessionLog",
+      "description": "Daily class teaching and attendance summary log submitted by a delegated class monitor for teachers and administrators.",
+      "type": "object",
+      "properties": {
+        "sessionDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dayType": { "type": "string", "enum": ["saturday", "sunday", "distance_sunday"] },
+        "classLevel": { "type": "string", "enum": ["kedamay", "kaelay", "salsay", "rabay"] },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "lessonTopic": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "attendanceFlag": {
+          "type": "string",
+          "enum": ["teacher_recorded", "delegate_recorded", "not_recorded"]
+        },
+        "notes": { "type": "string", "maxLength": 600 },
+        "delegateUid": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^stu_[0-9]{9,15}$"
+        },
+        "delegateName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["submitted", "reviewed"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "staffEmails": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionDate",
+        "dayType",
+        "classLevel",
+        "teacherName",
+        "lessonTopic",
+        "attendanceFlag",
+        "notes",
+        "delegateUid",
+        "delegateName",
+        "status",
+        "reviewedByUid",
+        "reviewedByName",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Public inquiry or contact message sent by website visitors to the Sunday School administration and Info & Relations department.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "read", "resolved"] },
+        "adminNote": { "type": "string", "maxLength": 600 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fullName",
+        "phone",
+        "email",
+        "subject",
+        "message",
+        "status",
+        "adminNote",
+        "resolvedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GalleryPhoto": {
+      "title": "GalleryPhoto",
+      "description": "Curated public photo archive entry managed by Sunday School leadership showcasing feasts, choir, study groups, and service.",
+      "type": "object",
+      "properties": {
+        "titleAm": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "captionAm": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["gubae", "mezmur", "education", "feast", "service"] },
+        "imageUrl": { "type": "string", "minLength": 10, "maxLength": 600, "pattern": "^https://.*" },
+        "takenDate": { "type": "string", "maxLength": 32 },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titleAm",
+        "captionAm",
+        "category",
+        "imageUrl",
+        "takenDate",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassCurriculum": {
+      "title": "ClassCurriculum",
+      "description": "Admin-defined list of study subjects assigned to a Sunday School class level (kedamay, kaelay, salsay, rabay).",
+      "type": "object",
+      "properties": {
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay"]
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": { "type": "string" },
+              "code": { "type": "string" },
+              "labelAm": { "type": "string" },
+              "shortLabelAm": { "type": "string" },
+              "descriptionAm": { "type": "string" },
+              "maxScore": { "type": "number" },
+              "teacherUid": { "type": "string" },
+              "teacherName": { "type": "string" }
+            }
+          }
+        },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "classLevel",
+        "subjects",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/teachings/{teachingId}": {
+      "schema": { "$ref": "#/entities/Teaching" },
+      "description": "Publicly readable spiritual teachings and articles; writable only by verified Education Dept & administrators."
+    },
+    "/mezmurs/{mezmurId}": {
+      "schema": { "$ref": "#/entities/Mezmur" },
+      "description": "Publicly readable hymns and lyrics; writable only by verified Mezmur Dept & administrators."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ChurchEvent" },
+      "description": "Publicly readable weekly Gubae schedules, feasts, and announcements; writable only by verified Program Dept & administrators."
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/MemberRegistration" },
+      "description": "PII-protected member registrations; applicants can create and read their own application, administrators can read, list, update status, and delete."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role directory keyed by Firebase Auth UID; managed exclusively by the Super Admin."
+    },
+    "/departmentMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/DepartmentMember" },
+      "description": "Department staff access directory keyed by {department}_{uid}; managed by the Super Admin."
+    },
+    "/deptRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/DeptRecord" },
+      "description": "Operational records for each of the 7 Category 3 parish departments, strictly isolated by department staff authorization."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Exams prepared by Education & Training Dept across class curriculum subjects; published exams readable by verified signed-in students."
+    },
+    "/examSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/ExamSubmission" },
+      "description": "Student exam attempts keyed by {examId}_{studentUid}, graded out of 100; writable once by student and reviewable by Education Dept."
+    },
+    "/studentResults/{resultId}": {
+      "schema": { "$ref": "#/entities/StudentAnnualResult" },
+      "description": "Official class-specific annual student results out of 100 per subject, writable exclusively by Education & Training Dept staff and Chief Admin."
+    },
+    "/studentAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/StudentAccount" },
+      "description": "Phone-number and password student accounts keyed by stu_{phoneKey}; created as pending and approved by administrators."
+    },
+    "/departmentLocks/{deptId}": {
+      "schema": { "$ref": "#/entities/DepartmentLock" },
+      "description": "Per-department hashed passcode lock protecting each of the 7 department workspaces."
+    },
+    "/deptAccessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeptAccessRequest" },
+      "description": "Department staff access requests keyed by {department}_{uid}, reviewed and approved by the Super Admin."
+    },
+    "/studentNotifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/StudentNotification" },
+      "description": "Real-time notifications broadcast by Super Admin or authorized department portals for approved students."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Weekly attendance records per student ID per department, keyed by {department}_{sessionDate}_{studentUid}."
+    },
+    "/studentDirectory/{studentUid}": {
+      "schema": { "$ref": "#/entities/StudentDirectoryEntry" },
+      "description": "Non-PII directory of approved students searchable by authorized department staff for attendance and exam grading."
+    },
+    "/studentAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/StudentAlert" },
+      "description": "Targeted personal alerts per student UID (welcome, upcoming exam, missing attendance alerts) readable and markable as read by the target student."
+    },
+    "/emailDispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/EmailDispatchLog" },
+      "description": "Admin-only email dispatch audit log tracking automated welcome, exam, and attendance email notifications."
+    },
+    "/libraryDocuments/{documentId}": {
+      "schema": { "$ref": "#/entities/LibraryDocument" },
+      "description": "Publicly readable digital repository of PDF-downloadable spiritual teachings, liturgical study guides, and historical texts; writable by verified Education & Training Dept staff and Super Admin."
+    },
+    "/studentCertificates/{certId}": {
+      "schema": { "$ref": "#/entities/StudentCertificate" },
+      "description": "Official class promotion and completion certificates issued by Education & Training Dept and Super Admin, downloadable as PDFs by students."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Oral exam, memorization, and homework tasks assigned by Education & Training Dept."
+    },
+    "/assignmentSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/AssignmentSubmission" },
+      "description": "Student submissions and teacher grades for oral exams and homework, keyed by {assignmentId}_{studentUid}."
+    },
+    "/memberContributions/{contribId}": {
+      "schema": { "$ref": "#/entities/MemberContribution" },
+      "description": "Member monthly dues and offerings recorded with digital receipts by Finance & Property Dept and Super Admin."
+    },
+    "/schoolExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SchoolExpense" },
+      "description": "Sunday School operational expenses recorded by Finance & Property Dept and Super Admin."
+    },
+    "/spiritualQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/SpiritualQuestion" },
+      "description": "Doctrinal and spiritual Q&A submitted by approved students, answered by Education & Training Dept, and optionally published to FAQ."
+    },
+    "/teachers/{teacherUid}": {
+      "schema": { "$ref": "#/entities/TeacherRecord" },
+      "description": "Authorized Sunday School teacher roster keyed by Google Auth UID, managed by the Super Admin."
+    },
+    "/teacherAccessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/TeacherAccessRequest" },
+      "description": "Self-service teacher access requests keyed by Google Auth UID, reviewed by the Super Admin."
+    },
+    "/teacherAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/TeacherAccount" },
+      "description": "Phone-number and password teacher accounts keyed by tea_{phoneKey}; created as pending with teacher profile info and approved by the Super Admin."
+    },
+    "/pinResetRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PinResetRequest" },
+      "description": "PIN reset requests submitted from student or teacher login forms, reviewed and resolved by Super Admin."
+    },
+    "/classTimetables/{entryId}": {
+      "schema": { "$ref": "#/entities/ClassTimetableEntry" },
+      "description": "Publicly readable weekly timetable slots per class level (Kedamay-Rabay) for Saturday, Sunday, and Biweekly Distance Sunday; managed by Admin and Teachers."
+    },
+    "/absenceRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AbsenceRequest" },
+      "description": "Advance student absence excuse requests submitted by approved students and reviewed by teachers or administrators."
+    },
+    "/serviceRosters/{rosterId}": {
+      "schema": { "$ref": "#/entities/ServiceRosterEntry" },
+      "description": "Weekly rotating Sunday School service duty assignments readable by members and students; managed by Admin, Teachers, Program Dept, and Mezmur Dept."
+    },
+    "/propertyItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PropertyItem" },
+      "description": "Inventory catalog of physical Sunday School library books and property items managed by Finance & Property Dept and Super Admin."
+    },
+    "/propertyLoans/{loanId}": {
+      "schema": { "$ref": "#/entities/PropertyLoan" },
+      "description": "Lending and return ledger for Sunday School physical library books and property items managed by Finance & Property Dept and Super Admin."
+    },
+    "/studentDelegates/{studentUid}": {
+      "schema": { "$ref": "#/entities/StudentDelegate" },
+      "description": "Class monitor / delegated student leader assignments keyed by stu_{phoneKey}, granting scoped class-level permissions managed by Super Admin, HR Dept, and Teachers."
+    },
+    "/classSessionLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ClassSessionLog" },
+      "description": "Daily class teaching and attendance summary logs submitted by delegated student class monitors and reviewed by Teachers and Super Admin."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Visitor-submitted contact inquiries readable and manageable only by Super Admin and Information & Relations Dept staff."
+    },
+    "/galleryPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/GalleryPhoto" },
+      "description": "Publicly viewable Sunday School photography archive managed by Super Admin, Information & Relations Dept, and Program Dept."
+    },
+    "/classCurricula/{classLevel}": {
+      "schema": { "$ref": "#/entities/ClassCurriculum" },
+      "description": "Publicly readable class subject configurations defined by Super Admin and Education & Training Dept for each Sunday School class level."
+    }
+  }
+}
+

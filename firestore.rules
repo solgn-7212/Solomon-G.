@@ -1,0 +1,2702 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Single Super Admin ("1 ዋና አስተዳዳሪ") who oversees the entire Sunday School and all 7 departments
+    function isBootstrappedAdmin() {
+      return isEmailVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'solgn721@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin();
+    }
+
+    function isOfficialDept(dept) {
+      return dept in [
+        'education_training',
+        'mezmur_arts',
+        'hr_admin',
+        'program_gubae',
+        'finance_property',
+        'info_relations',
+        'planning_dev'
+      ];
+    }
+
+    // Strict Single-Department Staff Access: ONLY Super Admin or explicitly assigned staff of THIS exact department
+    function isDeptStaff(dept) {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() &&
+        isOfficialDept(dept) &&
+        exists(/databases/$(database)/documents/departmentMembers/$(dept + '_' + request.auth.uid))
+      );
+    }
+
+    // Active Teacher Access: Super Admin, Education & Training Dept staff, or active verified teacher in /teachers/{uid}
+    function isTeacher() {
+      return isBootstrappedAdmin() ||
+        isDeptStaff('education_training') ||
+        (
+          isEmailVerified() &&
+          exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.status == 'active'
+        );
+    }
+
+    function isApprovedPhoneTeacher(uid) {
+      return uid is string &&
+        uid.matches('^tea_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/teacherAccounts/$(uid)) &&
+        get(/databases/$(database)/documents/teacherAccounts/$(uid)).data.status == 'approved';
+    }
+
+    function hasApprovedPhoneTeacherStaffEmail(emails) {
+      return emails is list &&
+        emails.size() >= 1 &&
+        emails[0] is string &&
+        emails[0].matches('^tea_[0-9]{9,15}@dtkm\\.local$') &&
+        isApprovedPhoneTeacher(emails[0].split('@')[0]);
+    }
+
+    function isActiveClassDelegate(studentUid, classLevel) {
+      return studentUid is string &&
+        studentUid.matches('^stu_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/studentAccounts/$(studentUid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.status == 'approved' &&
+        exists(/databases/$(database)/documents/studentDelegates/$(studentUid)) &&
+        get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.classLevel == classLevel;
+    }
+
+    function delegateCan(studentUid, classLevel, perm) {
+      return isActiveClassDelegate(studentUid, classLevel) && (
+        (perm == 'attendance' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canTakeAttendance == true) ||
+        (perm == 'excuses' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canReviewExcuses == true) ||
+        (perm == 'alerts' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canSendClassAlerts == true) ||
+        (perm == 'reports' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canLogClassReport == true)
+      );
+    }
+
+    function isValidClassLevel(level) {
+      return level in [
+        'kedamay',
+        'kaelay',
+        'salsay',
+        'rabay',
+        'children',
+        'youth',
+        'adult'
+      ];
+    }
+
+    function isValidAnnualSubject(subject) {
+      return subject is string &&
+        subject.size() >= 2 &&
+        subject.size() <= 64 &&
+        subject.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidScore100(val) {
+      return (val is int || val is float) && val >= 0 && val <= 100;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidTeaching(data) {
+      return data.keys().hasAll([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'bodyAm', 'bodyEn',
+          'category', 'authorName', 'readingMinutes', 'publishedDate',
+          'featured', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'bodyAm', 'bodyEn',
+          'category', 'classLevel', 'subject', 'lessonOrder', 'status',
+          'linkedDocumentId', 'linkedExamId', 'authorName', 'readingMinutes',
+          'publishedDate', 'featured', 'audioUrl', 'videoUrl',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.summaryAm is string && data.summaryAm.size() >= 5 && data.summaryAm.size() <= 400 &&
+        data.summaryEn is string && data.summaryEn.size() >= 5 && data.summaryEn.size() <= 400 &&
+        data.bodyAm is string && data.bodyAm.size() >= 10 && data.bodyAm.size() <= 12000 &&
+        data.bodyEn is string && data.bodyEn.size() >= 10 && data.bodyEn.size() <= 12000 &&
+        data.category in ['doctrine', 'scripture', 'history', 'christian_life'] &&
+        (!('classLevel' in data) || data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
+        (!('subject' in data) || isValidAnnualSubject(data.subject)) &&
+        (!('lessonOrder' in data) || ((data.lessonOrder is int || data.lessonOrder is float) && data.lessonOrder >= 1 && data.lessonOrder <= 999)) &&
+        (!('status' in data) || data.status in ['draft', 'published']) &&
+        (!('linkedDocumentId' in data) || (data.linkedDocumentId is string && data.linkedDocumentId.size() <= 128 && (data.linkedDocumentId == '' || isValidId(data.linkedDocumentId)))) &&
+        (!('linkedExamId' in data) || (data.linkedExamId is string && data.linkedExamId.size() <= 128 && (data.linkedExamId == '' || isValidId(data.linkedExamId)))) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100 &&
+        (data.readingMinutes is int || data.readingMinutes is float) &&
+        data.readingMinutes >= 1 && data.readingMinutes <= 180 &&
+        data.publishedDate is string && data.publishedDate.size() >= 4 && data.publishedDate.size() <= 32 &&
+        data.featured is bool &&
+        (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 500 && data.audioUrl.matches('^$|^https://.*'))) &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && data.videoUrl.matches('^$|^https://.*'))) &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMezmur(data) {
+      return data.keys().hasAll([
+          'titleAm', 'titleEn', 'seasonAm', 'seasonEn', 'category',
+          'lyricsAm', 'lyricsEn', 'composerAm', 'composerEn',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'titleEn', 'seasonAm', 'seasonEn', 'category', 'customCategoryAm',
+          'lyricsAm', 'lyricsEn', 'composerAm', 'composerEn',
+          'audioUrl', 'videoUrl', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.seasonAm is string && data.seasonAm.size() >= 2 && data.seasonAm.size() <= 100 &&
+        data.seasonEn is string && data.seasonEn.size() >= 2 && data.seasonEn.size() <= 100 &&
+        data.category in [
+          'amlak', 'melaekt', 'emebetachin', 'semaetat', 'tsadkan',
+          'nebiyat', 'misgana', 'timket', 'nisiha', 'gena', 'tinsae',
+          'kidus_mikael', 'tsom', 'yezewetir', 'custom'
+        ] &&
+        (!('customCategoryAm' in data) || (data.customCategoryAm is string && data.customCategoryAm.size() <= 80)) &&
+        (data.category != 'custom' || ('customCategoryAm' in data && data.customCategoryAm.size() >= 2)) &&
+        data.lyricsAm is string && data.lyricsAm.size() >= 10 && data.lyricsAm.size() <= 8000 &&
+        data.lyricsEn is string && data.lyricsEn.size() >= 10 && data.lyricsEn.size() <= 8000 &&
+        data.composerAm is string && data.composerAm.size() >= 2 && data.composerAm.size() <= 120 &&
+        data.composerEn is string && data.composerEn.size() >= 2 && data.composerEn.size() <= 120 &&
+        (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 500 && data.audioUrl.matches('^$|^https://.*'))) &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && data.videoUrl.matches('^$|^https://.*'))) &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'titleAm', 'titleEn', 'descriptionAm', 'descriptionEn', 'eventDate',
+          'timeLabelAm', 'timeLabelEn', 'locationAm', 'locationEn',
+          'eventType', 'isHighlighted', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'titleEn', 'descriptionAm', 'descriptionEn', 'eventDate',
+          'timeLabelAm', 'timeLabelEn', 'locationAm', 'locationEn',
+          'eventType', 'isHighlighted', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.descriptionAm is string && data.descriptionAm.size() >= 5 && data.descriptionAm.size() <= 2000 &&
+        data.descriptionEn is string && data.descriptionEn.size() >= 5 && data.descriptionEn.size() <= 2000 &&
+        data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 40 &&
+        data.timeLabelAm is string && data.timeLabelAm.size() >= 2 && data.timeLabelAm.size() <= 80 &&
+        data.timeLabelEn is string && data.timeLabelEn.size() >= 2 && data.timeLabelEn.size() <= 80 &&
+        data.locationAm is string && data.locationAm.size() >= 2 && data.locationAm.size() <= 160 &&
+        data.locationEn is string && data.locationEn.size() >= 2 && data.locationEn.size() <= 160 &&
+        data.eventType in ['gubae', 'feast', 'pilgrimage', 'notice'] &&
+        data.isHighlighted is bool &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+          'fullName', 'baptismalName', 'phone', 'email', 'ageGroup',
+          'department', 'notes', 'status', 'applicantUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fullName', 'baptismalName', 'phone', 'email', 'ageGroup',
+          'department', 'notes', 'status', 'applicantUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 160 &&
+        isValidClassLevel(data.ageGroup) &&
+        data.department in [
+          'education_training',
+          'mezmur_arts',
+          'hr_admin',
+          'program_gubae',
+          'finance_property',
+          'info_relations',
+          'planning_dev',
+          'education',
+          'mezmur',
+          'arts',
+          'charity',
+          'general'
+        ] &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        data.status in ['pending', 'approved', 'reviewed'] &&
+        isValidId(data.applicantUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'addedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'addedByUid', 'createdAt']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.role == 'admin' &&
+        isValidId(data.addedByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDepartmentMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'department', 'roleTitle', 'addedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'department', 'roleTitle', 'addedByUid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        isOfficialDept(data.department) &&
+        data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 100 &&
+        isValidId(data.addedByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDeptRecord(data) {
+      return data.keys().hasAll([
+          'department', 'recordType', 'titleAm', 'titleEn',
+          'detailsAm', 'detailsEn', 'status', 'dateLabel',
+          'metricLabel', 'amount', 'ownerName', 'authorizedEmails',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'department', 'recordType', 'titleAm', 'titleEn',
+          'detailsAm', 'detailsEn', 'status', 'dateLabel',
+          'metricLabel', 'amount', 'ownerName', 'authorizedEmails',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        isOfficialDept(data.department) &&
+        data.recordType is string && data.recordType.size() >= 2 && data.recordType.size() <= 60 &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.detailsAm is string && data.detailsAm.size() >= 2 && data.detailsAm.size() <= 4000 &&
+        data.detailsEn is string && data.detailsEn.size() >= 2 && data.detailsEn.size() <= 4000 &&
+        data.status in ['planned', 'active', 'completed', 'archived'] &&
+        data.dateLabel is string && data.dateLabel.size() >= 2 && data.dateLabel.size() <= 40 &&
+        data.metricLabel is string && data.metricLabel.size() <= 120 &&
+        (data.amount is int || data.amount is float) &&
+        data.amount >= 0 && data.amount <= 100000000 &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 100 &&
+        data.authorizedEmails is list &&
+        data.authorizedEmails.size() >= 1 &&
+        data.authorizedEmails.size() <= 10 &&
+        data.authorizedEmails[0] is string &&
+        data.authorizedEmails[0].size() <= 160 &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'title', 'academicYear', 'subject', 'classLevel', 'durationMinutes',
+          'status', 'instructions', 'questions', 'totalPoints', 'staffEmails',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'academicYear', 'subject', 'classLevel', 'durationMinutes',
+          'scheduledStartAt', 'status', 'instructions', 'questions', 'totalPoints',
+          'staffEmails', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
+        isValidAnnualSubject(data.subject) &&
+        (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
+        (data.durationMinutes is int || data.durationMinutes is float) &&
+        data.durationMinutes >= 5 && data.durationMinutes <= 180 &&
+        (!('scheduledStartAt' in data) || (data.scheduledStartAt is string && data.scheduledStartAt.size() <= 40)) &&
+        data.status in ['draft', 'published', 'closed'] &&
+        data.instructions is string && data.instructions.size() <= 1000 &&
+        data.questions is list &&
+        data.questions.size() >= 1 &&
+        data.questions.size() <= 40 &&
+        data.questions[0] is map &&
+        data.questions[0].prompt is string &&
+        data.questions[0].prompt.size() >= 2 &&
+        data.questions[0].prompt.size() <= 500 &&
+        data.questions[0].options is list &&
+        data.questions[0].options.size() >= 2 &&
+        data.questions[0].options.size() <= 5 &&
+        data.questions[0].options[0] is string &&
+        data.questions[0].options[0].size() <= 240 &&
+        (data.totalPoints is int || data.totalPoints is float) &&
+        data.totalPoints >= 1 && data.totalPoints <= 4000 &&
+        data.staffEmails is list &&
+        data.staffEmails.size() >= 1 &&
+        data.staffEmails.size() <= 10 &&
+        data.staffEmails[0] is string &&
+        data.staffEmails[0].size() <= 160 &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExamSubmission(data) {
+      return data.keys().hasAll([
+          'examId', 'examTitle', 'academicYear', 'subject', 'classLevel',
+          'studentUid', 'studentName', 'studentEmail', 'answers', 'rawScore',
+          'totalPoints', 'scoreOutOf100', 'status', 'teacherNote', 'staffEmails',
+          'submittedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'examId', 'examTitle', 'academicYear', 'subject', 'classLevel',
+          'studentUid', 'studentName', 'studentEmail', 'answers', 'rawScore',
+          'totalPoints', 'scoreOutOf100', 'status', 'teacherNote', 'staffEmails',
+          'submittedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.examId) &&
+        data.examTitle is string && data.examTitle.size() >= 2 && data.examTitle.size() <= 160 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
+        isValidAnnualSubject(data.subject) &&
+        (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.studentEmail is string && data.studentEmail.size() >= 5 && data.studentEmail.size() <= 160 &&
+        data.answers is list &&
+        data.answers.size() >= 1 &&
+        data.answers.size() <= 40 &&
+        data.answers[0] is int &&
+        (data.rawScore is int || data.rawScore is float) &&
+        data.rawScore >= 0 && data.rawScore <= 4000 &&
+        (data.totalPoints is int || data.totalPoints is float) &&
+        data.totalPoints >= 1 && data.totalPoints <= 4000 &&
+        isValidScore100(data.scoreOutOf100) &&
+        data.status in ['submitted', 'graded'] &&
+        data.teacherNote is string && data.teacherNote.size() <= 500 &&
+        data.staffEmails is list &&
+        data.staffEmails.size() >= 1 &&
+        data.staffEmails.size() <= 10 &&
+        data.staffEmails[0] is string &&
+        data.staffEmails[0].size() <= 160 &&
+        data.submittedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentResult(data) {
+      return data.keys().hasAll([
+          'academicYear', 'studentUid', 'studentEmail', 'studentName',
+          'baptismalName', 'classLevel', 'scores', 'totalScore',
+          'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'academicYear', 'studentUid', 'studentEmail', 'studentName',
+          'baptismalName', 'classLevel', 'scores', 'totalScore',
+          'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
+        data.studentUid is string && data.studentUid.size() <= 128 &&
+        (data.studentUid == '' || isValidId(data.studentUid)) &&
+        data.studentEmail is string && data.studentEmail.size() <= 160 &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        data.scores is map &&
+        data.scores.keys().size() >= 1 &&
+        data.scores.keys().size() <= 20 &&
+        (data.totalScore is int || data.totalScore is float) &&
+        data.totalScore >= 0 && data.totalScore <= 2000 &&
+        isValidScore100(data.averageOutOf100) &&
+        data.remarks is string && data.remarks.size() <= 500 &&
+        data.staffEmails is list &&
+        data.staffEmails.size() >= 1 &&
+        data.staffEmails.size() <= 10 &&
+        data.staffEmails[0] is string &&
+        data.staffEmails[0].size() <= 160 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProfile(p) {
+      return p is map &&
+        p.keys().hasAll(['oathAccepted', 'oathSignature']) &&
+        p.keys().hasOnly([
+          'birthDay', 'birthMonth', 'birthYear', 'photoDataUrl',
+          'email', 'subCity', 'woreda', 'neighborhood',
+          'emergencyName', 'emergencyRelation', 'emergencyPhone',
+          'fatherFullName', 'fatherPhone', 'fatherOccupation',
+          'motherFullName', 'motherPhone', 'motherOccupation',
+          'confessorName', 'confessorPhone', 'baptismChurchName', 'spiritualRank',
+          'previousSundaySchool', 'hasTransferLetter',
+          'educationLevel', 'schoolName', 'employmentStatus', 'profession',
+          'talents', 'oathAccepted', 'oathSignature'
+        ]) &&
+        (!('birthDay' in p) || (p.birthDay is int && p.birthDay >= 0 && p.birthDay <= 30)) &&
+        (!('birthYear' in p) || (p.birthYear is int && p.birthYear >= 0 && p.birthYear <= 2100)) &&
+        (!('photoDataUrl' in p) || (p.photoDataUrl is string && p.photoDataUrl.size() <= 70000)) &&
+        (!('email' in p) || (p.email is string && p.email.size() <= 160)) &&
+        (!('hasTransferLetter' in p) || p.hasTransferLetter is bool) &&
+        (!('talents' in p) || (p.talents is string && p.talents.size() <= 400)) &&
+        p.oathAccepted is bool && p.oathAccepted == true &&
+        p.oathSignature is string && p.oathSignature.size() >= 2 && p.oathSignature.size() <= 120;
+    }
+
+    function isValidStudentAccount(data) {
+      return data.keys().hasAll([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'fullName', 'baptismalName', 'ageGroup', 'department',
+          'notes', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'firstName', 'fatherName', 'grandfatherName',
+          'fullName', 'baptismalName', 'gender', 'age', 'ageGroup', 'studyMode', 'department',
+          'notes', 'profile', 'status', 'rejectionReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() == 64 &&
+        (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 40)) &&
+        (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 40)) &&
+        (!('grandfatherName' in data) || (data.grandfatherName is string && data.grandfatherName.size() <= 40)) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        (!('gender' in data) || data.gender in ['male', 'female']) &&
+        (!('age' in data) || ((data.age is int || data.age is float) && data.age >= 4 && data.age <= 120)) &&
+        isValidClassLevel(data.ageGroup) &&
+        (!('studyMode' in data) || data.studyMode in ['regular', 'distance']) &&
+        (isOfficialDept(data.department) || data.department == 'general') &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        (!('profile' in data) || isValidStudentProfile(data.profile)) &&
+        data.status in ['pending', 'reviewed', 'approved', 'rejected', 'archived'] &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDepartmentLock(data) {
+      return data.keys().hasAll([
+          'department', 'passcodeSalt', 'passcodeHash', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'department', 'passcodeSalt', 'passcodeHash', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isOfficialDept(data.department) &&
+        data.passcodeSalt is string && data.passcodeSalt.size() >= 16 && data.passcodeSalt.size() <= 64 &&
+        data.passcodeHash is string && data.passcodeHash.size() == 64 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeptAccessRequest(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'department', 'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'department', 'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        isOfficialDept(data.department) &&
+        data.note is string && data.note.size() <= 300 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentNotification(data) {
+      return data.keys().hasAll([
+          'title', 'message', 'senderDepartment', 'senderName',
+          'targetClassLevel', 'targetDepartment', 'priority', 'isActive',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'message', 'senderDepartment', 'senderName',
+          'targetClassLevel', 'targetDepartment', 'priority', 'isActive',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 4 && data.message.size() <= 2000 &&
+        (data.senderDepartment == 'admin' || data.senderDepartment == 'teacher' || isOfficialDept(data.senderDepartment)) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        (data.targetClassLevel == 'all' || isValidClassLevel(data.targetClassLevel)) &&
+        (data.targetDepartment == 'all' || isOfficialDept(data.targetDepartment)) &&
+        data.priority in ['normal', 'urgent'] &&
+        data.isActive is bool &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'department', 'sessionDate', 'sessionMonth', 'sessionTitle',
+          'studentUid', 'studentName', 'baptismalName', 'classLevel',
+          'status', 'notes', 'staffEmails', 'recordedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'department', 'sessionDate', 'sessionMonth', 'sessionTitle',
+          'studentUid', 'studentName', 'baptismalName', 'classLevel',
+          'status', 'notes', 'staffEmails', 'recordedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isOfficialDept(data.department) &&
+        data.sessionDate is string && data.sessionDate.size() == 10 && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.sessionMonth is string && data.sessionMonth.size() == 7 && data.sessionMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.sessionTitle is string && data.sessionTitle.size() >= 2 && data.sessionTitle.size() <= 160 &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        data.status in ['present', 'absent', 'late', 'excused'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.staffEmails is list &&
+        data.staffEmails.size() >= 1 &&
+        data.staffEmails.size() <= 10 &&
+        data.staffEmails[0] is string &&
+        data.staffEmails[0].size() <= 160 &&
+        isValidId(data.recordedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentDirectory(data) {
+      return data.keys().hasAll([
+          'studentUid', 'fullName', 'baptismalName', 'classLevel',
+          'department', 'status', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'fullName', 'baptismalName', 'classLevel', 'studyMode',
+          'department', 'status', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.studentUid) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        (!('studyMode' in data) || data.studyMode in ['regular', 'distance']) &&
+        (isOfficialDept(data.department) || data.department == 'general') &&
+        data.status in ['pending', 'reviewed', 'approved', 'rejected', 'archived'] &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentAlert(data) {
+      return data.keys().hasAll([
+          'studentUid', 'alertType', 'title', 'message', 'priority',
+          'senderDepartment', 'senderName', 'relatedId', 'isRead',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'alertType', 'title', 'message', 'priority',
+          'senderDepartment', 'senderName', 'relatedId', 'isRead',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.studentUid) &&
+        data.alertType in ['welcome', 'upcoming_exam', 'missing_attendance', 'custom'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 4 && data.message.size() <= 2000 &&
+        data.priority in ['normal', 'urgent'] &&
+        (data.senderDepartment == 'admin' || data.senderDepartment == 'teacher' || isOfficialDept(data.senderDepartment)) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.relatedId is string && data.relatedId.size() <= 128 &&
+        data.isRead is bool &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmailDispatch(data) {
+      return data.keys().hasAll([
+          'triggerType', 'recipientUid', 'recipientName', 'recipientEmail',
+          'subject', 'body', 'channel', 'deliveryStatus', 'providerMessage',
+          'triggeredByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'triggerType', 'recipientUid', 'recipientName', 'recipientEmail',
+          'subject', 'body', 'channel', 'deliveryStatus', 'providerMessage',
+          'triggeredByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.triggerType in ['welcome_approval', 'upcoming_exam', 'missing_attendance', 'manual_broadcast'] &&
+        isValidId(data.recipientUid) &&
+        data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 120 &&
+        data.recipientEmail is string && data.recipientEmail.size() <= 160 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200 &&
+        data.body is string && data.body.size() >= 4 && data.body.size() <= 4000 &&
+        data.channel in ['email', 'in_portal', 'both'] &&
+        data.deliveryStatus in ['sent', 'logged_no_smtp', 'no_email_on_file', 'failed'] &&
+        data.providerMessage is string && data.providerMessage.size() <= 400 &&
+        isValidId(data.triggeredByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryDocument(data) {
+      return data.keys().hasAll([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'contentAm',
+          'category', 'classLevel', 'authorName', 'publishedYear',
+          'pageCount', 'sourceLabel', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'contentAm',
+          'category', 'classLevel', 'authorName', 'publishedYear',
+          'pageCount', 'sourceLabel', 'pdfUrl', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 180 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 180 &&
+        data.summaryAm is string && data.summaryAm.size() >= 5 && data.summaryAm.size() <= 500 &&
+        data.summaryEn is string && data.summaryEn.size() >= 5 && data.summaryEn.size() <= 500 &&
+        data.contentAm is string && data.contentAm.size() >= 10 && data.contentAm.size() <= 20000 &&
+        data.category in ['spiritual_teaching', 'liturgical_guide', 'historical_text'] &&
+        (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.publishedYear is string && data.publishedYear.size() >= 2 && data.publishedYear.size() <= 32 &&
+        (data.pageCount is int || data.pageCount is float) &&
+        data.pageCount >= 1 && data.pageCount <= 500 &&
+        data.sourceLabel is string && data.sourceLabel.size() <= 160 &&
+        (!('pdfUrl' in data) || (data.pdfUrl is string && data.pdfUrl.size() <= 500 && (data.pdfUrl == '' || data.pdfUrl.matches('^https://.*')))) &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffEmailList(emails) {
+      return emails is list &&
+        emails.size() <= 10 &&
+        (emails.size() == 0 || (emails[0] is string && emails[0].size() <= 160));
+    }
+
+    function isValidStudentCertificate(data) {
+      return data.keys().hasAll([
+          'certificateCode', 'studentUid', 'studentName', 'baptismalName',
+          'academicYear', 'fromClassLevel', 'toClassLevel', 'certType',
+          'averageScore', 'rankLabel', 'remarks', 'issuedByName',
+          'issuedByUid', 'issuedDate', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'certificateCode', 'studentUid', 'studentName', 'baptismalName',
+          'academicYear', 'fromClassLevel', 'toClassLevel', 'certType',
+          'averageScore', 'rankLabel', 'remarks', 'issuedByName',
+          'issuedByUid', 'issuedDate', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.certificateCode is string && data.certificateCode.size() >= 6 && data.certificateCode.size() <= 40 &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.academicYear is string && data.academicYear.size() >= 2 && data.academicYear.size() <= 32 &&
+        isValidClassLevel(data.fromClassLevel) &&
+        (isValidClassLevel(data.toClassLevel) || data.toClassLevel == 'graduated') &&
+        data.certType in ['promotion', 'completion', 'excellence', 'service'] &&
+        isValidScore100(data.averageScore) &&
+        data.rankLabel is string && data.rankLabel.size() <= 60 &&
+        data.remarks is string && data.remarks.size() <= 600 &&
+        data.issuedByName is string && data.issuedByName.size() >= 2 && data.issuedByName.size() <= 120 &&
+        isValidId(data.issuedByUid) &&
+        data.issuedDate is string && data.issuedDate.size() >= 4 && data.issuedDate.size() <= 32 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll([
+          'titleAm', 'titleEn', 'descriptionAm', 'taskType', 'classLevel',
+          'subjectLabel', 'dueDate', 'maxScore', 'status', 'authorName',
+          'authorId', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'titleEn', 'descriptionAm', 'taskType', 'classLevel',
+          'subjectLabel', 'dueDate', 'maxScore', 'status', 'authorName',
+          'authorId', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160 &&
+        data.descriptionAm is string && data.descriptionAm.size() >= 4 && data.descriptionAm.size() <= 3000 &&
+        data.taskType in ['oral_exam', 'memorization', 'homework', 'project'] &&
+        (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
+        data.subjectLabel is string && data.subjectLabel.size() >= 2 && data.subjectLabel.size() <= 100 &&
+        data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 32 &&
+        (data.maxScore is int || data.maxScore is float) && data.maxScore >= 1 && data.maxScore <= 100 &&
+        data.status in ['open', 'closed'] &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        isValidId(data.authorId) &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignmentSubmission(data) {
+      return data.keys().hasAll([
+          'assignmentId', 'assignmentTitle', 'taskType', 'studentUid',
+          'studentName', 'baptismalName', 'classLevel', 'responseText',
+          'score', 'maxScore', 'status', 'teacherFeedback',
+          'gradedByUid', 'gradedByName', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assignmentId', 'assignmentTitle', 'taskType', 'studentUid',
+          'studentName', 'baptismalName', 'classLevel', 'responseText',
+          'score', 'maxScore', 'status', 'teacherFeedback',
+          'gradedByUid', 'gradedByName', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.assignmentId) &&
+        data.assignmentTitle is string && data.assignmentTitle.size() >= 2 && data.assignmentTitle.size() <= 160 &&
+        data.taskType in ['oral_exam', 'memorization', 'homework', 'project'] &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        data.responseText is string && data.responseText.size() <= 4000 &&
+        isValidScore100(data.score) &&
+        (data.maxScore is int || data.maxScore is float) && data.maxScore >= 1 && data.maxScore <= 100 &&
+        data.score <= data.maxScore &&
+        data.status in ['submitted', 'graded'] &&
+        data.teacherFeedback is string && data.teacherFeedback.size() <= 1000 &&
+        data.gradedByUid is string && data.gradedByUid.size() <= 128 &&
+        data.gradedByName is string && data.gradedByName.size() <= 120 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberContribution(data) {
+      return data.keys().hasAll([
+          'receiptNumber', 'studentUid', 'studentName', 'baptismalName',
+          'classLevel', 'category', 'monthLabel', 'amountEtb',
+          'paymentMethod', 'paidDate', 'notes', 'recordedByName',
+          'recordedByUid', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'receiptNumber', 'studentUid', 'studentName', 'baptismalName',
+          'classLevel', 'category', 'monthLabel', 'amountEtb',
+          'paymentMethod', 'paidDate', 'notes', 'recordedByName',
+          'recordedByUid', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.receiptNumber is string && data.receiptNumber.size() >= 6 && data.receiptNumber.size() <= 40 &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        data.category in ['monthly_dues', 'charity_offering', 'feast_contribution', 'building_support', 'other'] &&
+        data.monthLabel is string && data.monthLabel.size() >= 2 && data.monthLabel.size() <= 40 &&
+        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.paymentMethod in ['cash', 'telebirr', 'bank_transfer', 'other'] &&
+        data.paidDate is string && data.paidDate.size() >= 4 && data.paidDate.size() <= 32 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.recordedByName is string && data.recordedByName.size() >= 2 && data.recordedByName.size() <= 120 &&
+        isValidId(data.recordedByUid) &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolExpense(data) {
+      return data.keys().hasAll([
+          'voucherNumber', 'title', 'category', 'amountEtb',
+          'paymentMethod', 'expenseDate', 'notes', 'recordedByName',
+          'recordedByUid', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'voucherNumber', 'title', 'category', 'amountEtb',
+          'paymentMethod', 'expenseDate', 'notes', 'recordedByName',
+          'recordedByUid', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.voucherNumber is string && data.voucherNumber.size() >= 4 && data.voucherNumber.size() <= 40 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.category in [
+          'teaching_materials', 'feast_gubae', 'charity_aid',
+          'mezmur_equipment', 'maintenance_utility', 'other'
+        ] &&
+        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.paymentMethod in ['cash', 'telebirr', 'bank_transfer', 'other'] &&
+        data.expenseDate is string && data.expenseDate.size() >= 4 && data.expenseDate.size() <= 32 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.recordedByName is string && data.recordedByName.size() >= 2 && data.recordedByName.size() <= 120 &&
+        isValidId(data.recordedByUid) &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSpiritualQuestion(data) {
+      return data.keys().hasAll([
+          'studentUid', 'studentName', 'classLevel', 'category',
+          'questionTitle', 'questionBody', 'isAnonymous', 'status',
+          'answerBody', 'answeredByName', 'answeredByUid', 'isPublicFaq',
+          'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'studentName', 'classLevel', 'category',
+          'questionTitle', 'questionBody', 'isAnonymous', 'status',
+          'answerBody', 'answeredByName', 'answeredByUid', 'isPublicFaq',
+          'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        isValidClassLevel(data.classLevel) &&
+        data.category in ['doctrine', 'scripture', 'liturgy', 'spiritual_life', 'church_history'] &&
+        data.questionTitle is string && data.questionTitle.size() >= 4 && data.questionTitle.size() <= 180 &&
+        data.questionBody is string && data.questionBody.size() >= 8 && data.questionBody.size() <= 2000 &&
+        data.isAnonymous is bool &&
+        data.status in ['pending', 'answered'] &&
+        data.answerBody is string && data.answerBody.size() <= 4000 &&
+        data.answeredByName is string && data.answeredByName.size() <= 120 &&
+        data.answeredByUid is string && data.answeredByUid.size() <= 128 &&
+        data.isPublicFaq is bool &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherClasses(classes) {
+      return classes is list &&
+        classes.size() >= 1 &&
+        classes.size() <= 4 &&
+        classes[0] is string &&
+        classes.hasOnly(['kedamay', 'kaelay', 'salsay', 'rabay']);
+    }
+
+    function isValidTeacherSubjects(subjects) {
+      return subjects is list &&
+        subjects.size() <= 30 &&
+        (subjects.size() == 0 || isValidAnnualSubject(subjects[0]));
+    }
+
+    function isValidTeacherRecord(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'baptismalName', 'phone',
+          'specialization', 'assignedClasses', 'assignedSubjects',
+          'status', 'addedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'baptismalName', 'phone',
+          'specialization', 'assignedClasses', 'assignedSubjects',
+          'status', 'addedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.specialization is string && data.specialization.size() <= 160 &&
+        isValidTeacherClasses(data.assignedClasses) &&
+        isValidTeacherSubjects(data.assignedSubjects) &&
+        data.status in ['active', 'inactive'] &&
+        isValidId(data.addedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAccessRequest(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'baptismalName', 'phone',
+          'specialization', 'assignedClasses', 'assignedSubjects',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'baptismalName', 'phone',
+          'specialization', 'assignedClasses', 'assignedSubjects',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.specialization is string && data.specialization.size() <= 160 &&
+        isValidTeacherClasses(data.assignedClasses) &&
+        isValidTeacherSubjects(data.assignedSubjects) &&
+        data.note is string && data.note.size() <= 400 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAccount(data) {
+      return data.keys().hasAll([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'firstName', 'fatherName', 'grandfatherName', 'fullName',
+          'baptismalName', 'gender', 'age', 'educationLevel', 'specialization',
+          'experienceYears', 'previousServiceChurch', 'email', 'address',
+          'assignedClasses', 'assignedSubjects', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'firstName', 'fatherName', 'grandfatherName', 'fullName',
+          'baptismalName', 'gender', 'age', 'educationLevel', 'specialization',
+          'experienceYears', 'previousServiceChurch', 'email', 'address',
+          'assignedClasses', 'assignedSubjects', 'notes', 'status',
+          'rejectionReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() == 64 &&
+        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 40 &&
+        data.fatherName is string && data.fatherName.size() >= 1 && data.fatherName.size() <= 40 &&
+        data.grandfatherName is string && data.grandfatherName.size() <= 40 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.gender in ['male', 'female'] &&
+        (data.age is int || data.age is float) && data.age >= 15 && data.age <= 100 &&
+        data.educationLevel is string && data.educationLevel.size() <= 120 &&
+        data.specialization is string && data.specialization.size() >= 2 && data.specialization.size() <= 160 &&
+        (data.experienceYears is int || data.experienceYears is float) && data.experienceYears >= 0 && data.experienceYears <= 80 &&
+        data.previousServiceChurch is string && data.previousServiceChurch.size() <= 160 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.address is string && data.address.size() <= 160 &&
+        isValidTeacherClasses(data.assignedClasses) &&
+        isValidTeacherSubjects(data.assignedSubjects) &&
+        data.notes is string && data.notes.size() <= 600 &&
+        data.status in ['pending', 'approved', 'rejected', 'inactive'] &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPinResetRequest(data) {
+      return data.keys().hasAll([
+          'accountRole', 'phoneKey', 'phone', 'requesterName',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'accountRole', 'phoneKey', 'phone', 'requesterName',
+          'note', 'status', 'resolvedByUid', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.accountRole in ['student', 'teacher'] &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 120 &&
+        data.note is string && data.note.size() <= 400 &&
+        data.status in ['pending', 'resolved', 'dismissed'] &&
+        (!('resolvedByUid' in data) || (data.resolvedByUid is string && data.resolvedByUid.size() <= 128)) &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassTimetable(data) {
+      return data.keys().hasAll([
+          'classLevel', 'dayType', 'startTime', 'endTime', 'subjectLabel',
+          'teacherName', 'roomLabel', 'notes', 'authorId', 'authorName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classLevel', 'dayType', 'startTime', 'endTime', 'subjectLabel',
+          'teacherName', 'roomLabel', 'notes', 'authorId', 'authorName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
+        data.startTime is string && data.startTime.size() >= 2 && data.startTime.size() <= 32 &&
+        data.endTime is string && data.endTime.size() >= 2 && data.endTime.size() <= 32 &&
+        data.subjectLabel is string && data.subjectLabel.size() >= 2 && data.subjectLabel.size() <= 140 &&
+        data.teacherName is string && data.teacherName.size() <= 120 &&
+        data.roomLabel is string && data.roomLabel.size() <= 80 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAbsenceRequest(data) {
+      return data.keys().hasAll([
+          'studentUid', 'studentName', 'baptismalName', 'classLevel', 'studyMode',
+          'absenceDate', 'dayType', 'reasonCategory', 'reasonText', 'status',
+          'staffNote', 'reviewedByUid', 'reviewedByName', 'staffEmails',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'studentName', 'baptismalName', 'classLevel', 'studyMode',
+          'absenceDate', 'dayType', 'reasonCategory', 'reasonText', 'status',
+          'staffNote', 'reviewedByUid', 'reviewedByName', 'staffEmails',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.studyMode in ['regular', 'distance'] &&
+        data.absenceDate is string && data.absenceDate.size() == 10 && data.absenceDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
+        data.reasonCategory in ['illness', 'family', 'school_exam', 'travel', 'other'] &&
+        data.reasonText is string && data.reasonText.size() >= 4 && data.reasonText.size() <= 600 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.staffNote is string && data.staffNote.size() <= 400 &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceRoster(data) {
+      return data.keys().hasAll([
+          'dutyDate', 'dayType', 'classLevel', 'dutyRole', 'dutyTitle',
+          'assignedNames', 'notes', 'authorId', 'authorName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dutyDate', 'dayType', 'classLevel', 'dutyRole', 'dutyTitle',
+          'assignedNames', 'notes', 'authorId', 'authorName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.dutyDate is string && data.dutyDate.size() == 10 && data.dutyDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
+        data.classLevel in ['all', 'kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.dutyRole in ['mezmur_choir', 'scripture_reader', 'hospitality', 'prayer_lead', 'cleanup_setup', 'other'] &&
+        data.dutyTitle is string && data.dutyTitle.size() >= 2 && data.dutyTitle.size() <= 140 &&
+        data.assignedNames is string && data.assignedNames.size() >= 2 && data.assignedNames.size() <= 300 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyItem(data) {
+      return data.keys().hasAll([
+          'itemCode', 'name', 'category', 'totalQuantity', 'availableQuantity',
+          'location', 'notes', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'itemCode', 'name', 'category', 'totalQuantity', 'availableQuantity',
+          'location', 'notes', 'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.itemCode is string && data.itemCode.size() >= 3 && data.itemCode.size() <= 40 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.category in ['spiritual_book', 'mezmur_instrument', 'liturgical_vestment', 'electronics_media', 'other'] &&
+        data.totalQuantity is int && data.totalQuantity >= 1 && data.totalQuantity <= 10000 &&
+        data.availableQuantity is int && data.availableQuantity >= 0 && data.availableQuantity <= data.totalQuantity &&
+        data.location is string && data.location.size() <= 120 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyLoan(data) {
+      return data.keys().hasAll([
+          'loanCode', 'itemId', 'itemName', 'category', 'quantity',
+          'borrowerName', 'borrowerPhone', 'borrowerUid', 'borrowDate',
+          'dueDate', 'returnDate', 'status', 'returnCondition', 'notes',
+          'recordedByName', 'recordedByUid', 'staffEmails',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'loanCode', 'itemId', 'itemName', 'category', 'quantity',
+          'borrowerName', 'borrowerPhone', 'borrowerUid', 'borrowDate',
+          'dueDate', 'returnDate', 'status', 'returnCondition', 'notes',
+          'recordedByName', 'recordedByUid', 'staffEmails',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.loanCode is string && data.loanCode.size() >= 4 && data.loanCode.size() <= 40 &&
+        data.itemId is string && data.itemId.size() <= 128 &&
+        data.itemName is string && data.itemName.size() >= 2 && data.itemName.size() <= 160 &&
+        data.category in ['spiritual_book', 'mezmur_instrument', 'liturgical_vestment', 'electronics_media', 'other'] &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 500 &&
+        data.borrowerName is string && data.borrowerName.size() >= 2 && data.borrowerName.size() <= 120 &&
+        data.borrowerPhone is string && data.borrowerPhone.size() <= 24 &&
+        data.borrowerUid is string && data.borrowerUid.size() <= 128 &&
+        data.borrowDate is string && data.borrowDate.size() == 10 && data.borrowDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.returnDate is string && data.returnDate.size() <= 16 &&
+        data.status in ['borrowed', 'returned', 'lost'] &&
+        data.returnCondition is string && data.returnCondition.size() <= 160 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.recordedByName is string && data.recordedByName.size() >= 2 && data.recordedByName.size() <= 120 &&
+        isValidId(data.recordedByUid) &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentDelegate(data) {
+      return data.keys().hasAll([
+          'studentUid', 'studentName', 'baptismalName', 'classLevel', 'titleAm',
+          'canTakeAttendance', 'canReviewExcuses', 'canSendClassAlerts',
+          'canLogClassReport', 'status', 'assignedByUid', 'assignedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'studentName', 'baptismalName', 'classLevel', 'titleAm',
+          'canTakeAttendance', 'canReviewExcuses', 'canSendClassAlerts',
+          'canLogClassReport', 'status', 'assignedByUid', 'assignedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.studentUid is string && data.studentUid.matches('^stu_[0-9]{9,15}$') &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 80 &&
+        data.canTakeAttendance is bool &&
+        data.canReviewExcuses is bool &&
+        data.canSendClassAlerts is bool &&
+        data.canLogClassReport is bool &&
+        data.status in ['active', 'inactive'] &&
+        isValidId(data.assignedByUid) &&
+        data.assignedByName is string && data.assignedByName.size() >= 2 && data.assignedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassSessionLog(data) {
+      return data.keys().hasAll([
+          'sessionDate', 'dayType', 'classLevel', 'teacherName', 'lessonTopic',
+          'attendanceFlag', 'notes', 'delegateUid', 'delegateName', 'status',
+          'reviewedByUid', 'reviewedByName', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionDate', 'dayType', 'classLevel', 'teacherName', 'lessonTopic',
+          'attendanceFlag', 'notes', 'delegateUid', 'delegateName', 'status',
+          'reviewedByUid', 'reviewedByName', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.sessionDate is string && data.sessionDate.size() == 10 && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120 &&
+        data.lessonTopic is string && data.lessonTopic.size() >= 2 && data.lessonTopic.size() <= 200 &&
+        data.attendanceFlag in ['teacher_recorded', 'delegate_recorded', 'not_recorded'] &&
+        data.notes is string && data.notes.size() <= 600 &&
+        data.delegateUid is string && data.delegateUid.matches('^stu_[0-9]{9,15}$') &&
+        data.delegateName is string && data.delegateName.size() >= 2 && data.delegateName.size() <= 120 &&
+        data.status in ['submitted', 'reviewed'] &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll([
+          'fullName', 'phone', 'email', 'subject', 'message',
+          'status', 'adminNote', 'resolvedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fullName', 'phone', 'email', 'subject', 'message',
+          'status', 'adminNote', 'resolvedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 160 &&
+        (data.phone.size() >= 7 || data.email.size() >= 5) &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.status in ['new', 'read', 'resolved'] &&
+        data.adminNote is string && data.adminNote.size() <= 600 &&
+        data.resolvedByUid is string && data.resolvedByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryPhoto(data) {
+      return data.keys().hasAll([
+          'titleAm', 'captionAm', 'category', 'imageUrl', 'takenDate',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'titleAm', 'captionAm', 'category', 'imageUrl', 'takenDate',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.titleAm is string && data.titleAm.size() >= 2 && data.titleAm.size() <= 140 &&
+        data.captionAm is string && data.captionAm.size() <= 400 &&
+        data.category in ['gubae', 'mezmur', 'education', 'feast', 'service'] &&
+        data.imageUrl is string && data.imageUrl.size() >= 10 && data.imageUrl.size() <= 600 && data.imageUrl.matches('^https://.*') &&
+        data.takenDate is string && data.takenDate.size() <= 32 &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassCurriculumSubject(subj) {
+      return subj is map &&
+        subj.keys().hasAll(['key', 'code', 'labelAm', 'shortLabelAm', 'descriptionAm', 'maxScore']) &&
+        subj.keys().hasOnly(['key', 'code', 'labelAm', 'shortLabelAm', 'descriptionAm', 'maxScore', 'teacherUid', 'teacherName']) &&
+        isValidAnnualSubject(subj.key) &&
+        subj.code is string && subj.code.size() >= 1 && subj.code.size() <= 10 &&
+        subj.labelAm is string && subj.labelAm.size() >= 2 && subj.labelAm.size() <= 120 &&
+        subj.shortLabelAm is string && subj.shortLabelAm.size() >= 1 && subj.shortLabelAm.size() <= 60 &&
+        subj.descriptionAm is string && subj.descriptionAm.size() <= 400 &&
+        (!('teacherUid' in subj) || (subj.teacherUid is string && subj.teacherUid.size() <= 128)) &&
+        (!('teacherName' in subj) || (subj.teacherName is string && subj.teacherName.size() <= 120)) &&
+        subj.maxScore == 100;
+    }
+
+    function isValidClassCurriculum(data) {
+      return data.keys().hasAll([
+          'classLevel', 'subjects', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classLevel', 'subjects', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        data.subjects is list &&
+        data.subjects.size() <= 20 &&
+        (data.subjects.size() == 0 || isValidClassCurriculumSubject(data.subjects[0])) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collections ---
+    match /teachings/{teachingId} {
+      allow get, list: if true;
+      allow create: if isValidId(teachingId) &&
+        isValidTeaching(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(teachingId) &&
+        (
+          isTeacher() ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidTeaching(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'bodyAm', 'bodyEn',
+          'category', 'classLevel', 'subject', 'lessonOrder', 'status',
+          'linkedDocumentId', 'linkedExamId', 'authorName', 'readingMinutes',
+          'publishedDate', 'featured', 'audioUrl', 'videoUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(teachingId) && (
+        isTeacher() ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /mezmurs/{mezmurId} {
+      allow get, list: if true;
+      allow create: if isValidId(mezmurId) &&
+        isDeptStaff('mezmur_arts') &&
+        isValidMezmur(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(mezmurId) &&
+        isDeptStaff('mezmur_arts') &&
+        isValidMezmur(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'titleEn', 'seasonAm', 'seasonEn', 'category', 'customCategoryAm',
+          'lyricsAm', 'lyricsEn', 'composerAm', 'composerEn',
+          'audioUrl', 'videoUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(mezmurId) && isDeptStaff('mezmur_arts');
+    }
+
+    match /events/{eventId} {
+      allow get, list: if true;
+      allow create: if isValidId(eventId) &&
+        isDeptStaff('program_gubae') &&
+        isValidEvent(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) &&
+        isDeptStaff('program_gubae') &&
+        isValidEvent(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'titleEn', 'descriptionAm', 'descriptionEn', 'eventDate',
+          'timeLabelAm', 'timeLabelEn', 'locationAm', 'locationEn',
+          'eventType', 'isHighlighted', 'updatedAt'
+        ]);
+      allow delete: if isValidId(eventId) && isDeptStaff('program_gubae');
+    }
+
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && (
+        isDeptStaff('hr_admin') ||
+        (isEmailVerified() && existing().applicantUid == request.auth.uid)
+      );
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().applicantUid == request.auth.uid
+      );
+      allow create: if isEmailVerified() &&
+        isValidId(registrationId) &&
+        isValidRegistration(incoming()) &&
+        incoming().applicantUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() &&
+        isValidId(registrationId) &&
+        isValidRegistration(incoming()) &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isDeptStaff('hr_admin') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'department', 'notes', 'updatedAt'])
+          ) ||
+          (
+            existing().applicantUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'baptismalName', 'phone', 'email',
+              'ageGroup', 'department', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(registrationId) && isDeptStaff('hr_admin');
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isBootstrappedAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+    }
+
+    match /departmentMembers/{memberId} {
+      allow get: if isValidId(memberId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().uid == request.auth.uid)
+      );
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow create: if isBootstrappedAdmin() &&
+        isValidId(memberId) &&
+        isValidDepartmentMember(incoming()) &&
+        memberId == (incoming().department + '_' + incoming().uid) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(memberId);
+    }
+
+    match /deptRecords/{recordId} {
+      allow get: if isValidId(recordId) && isDeptStaff(existing().department);
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().authorId == request.auth.uid ||
+        request.auth.token.email in existing().authorizedEmails
+      );
+      allow create: if isValidId(recordId) &&
+        isDeptStaff(incoming().department) &&
+        isValidDeptRecord(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) &&
+        isDeptStaff(existing().department) &&
+        isValidDeptRecord(incoming()) &&
+        incoming().department == existing().department &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'recordType', 'titleAm', 'titleEn', 'detailsAm', 'detailsEn',
+          'status', 'dateLabel', 'metricLabel', 'amount', 'ownerName',
+          'authorizedEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isDeptStaff(existing().department);
+    }
+
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && (
+        isTeacher() ||
+        existing().status == 'published' ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+      allow list: if existing().status == 'published' ||
+        (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().authorId == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(examId) &&
+        isValidExam(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(examId) &&
+        (
+          isTeacher() ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidExam(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'academicYear', 'subject', 'classLevel', 'durationMinutes',
+          'scheduledStartAt', 'status', 'instructions', 'questions', 'totalPoints',
+          'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(examId) && (
+        isTeacher() ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /examSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isTeacher() ||
+        (isEmailVerified() && existing().studentUid == request.auth.uid) ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || isTeacher() || (
+        isEmailVerified() && (
+          existing().studentUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
+      );
+      allow create: if isValidId(submissionId) &&
+        isValidExamSubmission(incoming()) &&
+        submissionId == (incoming().examId + '_' + incoming().studentUid) &&
+        exists(/databases/$(database)/documents/exams/$(incoming().examId)) &&
+        get(/databases/$(database)/documents/exams/$(incoming().examId)).data.status == 'published' &&
+        incoming().submittedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isEmailVerified() && incoming().studentUid == request.auth.uid) ||
+          (
+            incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
+            exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+            get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved'
+          )
+        );
+      allow update: if isValidId(submissionId) &&
+        (
+          isTeacher() ||
+          hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
+        ) &&
+        isValidExamSubmission(incoming()) &&
+        incoming().examId == existing().examId &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().submittedAt == existing().submittedAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'scoreOutOf100', 'status', 'teacherNote', 'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(submissionId) && (
+        isTeacher() ||
+        hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
+      );
+    }
+
+    match /studentResults/{resultId} {
+      allow get: if isValidId(resultId) && (
+        isTeacher() ||
+        (isEmailVerified() && (
+          existing().studentUid == request.auth.uid ||
+          existing().studentEmail == request.auth.token.email
+        )) ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().updatedByUid >= 'tea_0' && existing().updatedByUid < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().studentUid == request.auth.uid ||
+            existing().studentEmail == request.auth.token.email ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(resultId) &&
+        isValidStudentResult(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().updatedByUid)
+        );
+      allow update: if isValidId(resultId) &&
+        isValidStudentResult(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().updatedByUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'academicYear', 'studentUid', 'studentEmail', 'studentName',
+          'baptismalName', 'classLevel', 'scores', 'totalScore',
+          'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(resultId) && (
+        isTeacher() ||
+        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
+      );
+    }
+
+    match /studentAccounts/{accountId} {
+      allow get: if isValidId(accountId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(accountId) &&
+        isValidStudentAccount(incoming()) &&
+        incoming().keys().hasAll(['firstName', 'fatherName', 'grandfatherName', 'gender', 'age', 'profile']) &&
+        accountId == ('stu_' + incoming().phoneKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().status == 'pending' ||
+          ((isBootstrappedAdmin() || isDeptStaff('hr_admin')) && incoming().status == 'approved')
+        );
+      allow update: if isValidId(accountId) &&
+        isValidStudentAccount(incoming()) &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().phone == existing().phone &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'fatherName', 'grandfatherName', 'fullName', 'baptismalName',
+              'gender', 'age', 'ageGroup', 'studyMode', 'department', 'notes', 'profile',
+              'status', 'rejectionReason', 'updatedAt'
+            ])
+          ) ||
+          (
+            (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+            incoming().status == existing().status &&
+            incoming().department == existing().department &&
+            incoming().ageGroup == existing().ageGroup &&
+            incoming().fullName == existing().fullName &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'approved' &&
+            incoming().status == 'approved' &&
+            incoming().ageGroup == existing().ageGroup &&
+            incoming().department == existing().department &&
+            incoming().baptismalName == existing().baptismalName &&
+            incoming().fullName == existing().fullName &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'notes', 'profile', 'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'rejected' &&
+            incoming().status == 'pending' &&
+            incoming().department == existing().department &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
+            incoming().keys().hasAll(['firstName', 'fatherName', 'grandfatherName', 'gender', 'age', 'profile']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'fatherName', 'grandfatherName', 'fullName', 'baptismalName',
+              'gender', 'age', 'ageGroup', 'studyMode', 'notes', 'profile', 'status', 'rejectionReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(accountId) && (isBootstrappedAdmin() || isDeptStaff('hr_admin'));
+    }
+
+    match /departmentLocks/{deptId} {
+      allow get: if isValidId(deptId) && isOfficialDept(deptId) && isDeptStaff(deptId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(deptId) &&
+        isOfficialDept(deptId) &&
+        isBootstrappedAdmin() &&
+        isValidDepartmentLock(incoming()) &&
+        incoming().department == deptId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(deptId) &&
+        isOfficialDept(deptId) &&
+        isBootstrappedAdmin() &&
+        isValidDepartmentLock(incoming()) &&
+        incoming().department == existing().department &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'passcodeSalt', 'passcodeHash', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(deptId) && isOfficialDept(deptId) && isBootstrappedAdmin();
+    }
+
+    match /deptAccessRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().uid == request.auth.uid)
+      );
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow create: if isEmailVerified() &&
+        isValidId(requestId) &&
+        isValidDeptAccessRequest(incoming()) &&
+        requestId == (incoming().department + '_' + request.auth.uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isBootstrappedAdmin() &&
+        isValidDeptAccessRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().displayName == existing().displayName &&
+        incoming().department == existing().department &&
+        incoming().note == existing().note &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(requestId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().uid == request.auth.uid)
+      );
+    }
+
+    match /studentNotifications/{notificationId} {
+      allow get, list: if existing().isActive == true ||
+        (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
+        (existing().authorId >= 'stu_0' && existing().authorId < 'stu_:') ||
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().authorId == request.auth.uid);
+      allow create: if isValidId(notificationId) &&
+        isValidStudentNotification(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().authorId == request.auth.uid &&
+            (
+              isBootstrappedAdmin() ||
+              (incoming().senderDepartment == 'teacher' && isTeacher()) ||
+              (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
+            )
+          ) ||
+          (incoming().senderDepartment == 'teacher' && isApprovedPhoneTeacher(incoming().authorId)) ||
+          (
+            incoming().senderDepartment == 'education_training' &&
+            incoming().targetClassLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+            delegateCan(incoming().authorId, incoming().targetClassLevel, 'alerts')
+          )
+        );
+      allow update: if isValidId(notificationId) &&
+        isValidStudentNotification(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().senderDepartment == existing().senderDepartment &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrappedAdmin() ||
+          (existing().senderDepartment == 'teacher' && isTeacher()) ||
+          (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
+          (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
+          (
+            existing().senderDepartment == 'education_training' &&
+            existing().authorId.matches('^stu_[0-9]{9,15}$') &&
+            incoming().targetClassLevel == existing().targetClassLevel &&
+            delegateCan(existing().authorId, existing().targetClassLevel, 'alerts')
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'message', 'senderName', 'targetClassLevel', 'targetDepartment', 'priority', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isValidId(notificationId) && (
+        isBootstrappedAdmin() ||
+        (existing().senderDepartment == 'teacher' && isTeacher()) ||
+        (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
+        (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
+        (
+          existing().senderDepartment == 'education_training' &&
+          existing().authorId.matches('^stu_[0-9]{9,15}$') &&
+          delegateCan(existing().authorId, existing().targetClassLevel, 'alerts')
+        )
+      );
+    }
+
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && (
+        isDeptStaff(existing().department) ||
+        (existing().department == 'education_training' && isTeacher()) ||
+        (existing().department == 'education_training' && existing().recordedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().recordedByUid)) ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().recordedByUid >= 'tea_0' && existing().recordedByUid < 'tea_:') ||
+        (existing().recordedByUid >= 'stu_0' && existing().recordedByUid < 'stu_:') ||
+        (existing().department == 'education_training' && isTeacher()) || (
+        isEmailVerified() && (
+          isBootstrappedAdmin() ||
+          existing().recordedByUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
+      );
+      allow create: if isValidId(attendanceId) &&
+        isValidAttendance(incoming()) &&
+        attendanceId == (incoming().department + '_' + incoming().sessionDate + '_' + incoming().studentUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isDeptStaff(incoming().department) || (incoming().department == 'education_training' && isTeacher())) &&
+            incoming().recordedByUid == request.auth.uid
+          ) ||
+          (incoming().department == 'education_training' && isApprovedPhoneTeacher(incoming().recordedByUid)) ||
+          (
+            incoming().department == 'education_training' &&
+            (
+              delegateCan(incoming().recordedByUid, incoming().classLevel, 'attendance') ||
+              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, incoming().classLevel, 'excuses'))
+            )
+          )
+        );
+      allow update: if isValidId(attendanceId) &&
+        isValidAttendance(incoming()) &&
+        incoming().department == existing().department &&
+        incoming().sessionDate == existing().sessionDate &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isDeptStaff(existing().department) || (existing().department == 'education_training' && isTeacher())) &&
+            incoming().recordedByUid == request.auth.uid
+          ) ||
+          (existing().department == 'education_training' && isApprovedPhoneTeacher(incoming().recordedByUid)) ||
+          (
+            existing().department == 'education_training' &&
+            incoming().classLevel == existing().classLevel &&
+            (
+              delegateCan(incoming().recordedByUid, existing().classLevel, 'attendance') ||
+              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, existing().classLevel, 'excuses'))
+            )
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sessionMonth', 'sessionTitle', 'studentName', 'baptismalName',
+          'classLevel', 'status', 'notes', 'staffEmails', 'recordedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(attendanceId) && (
+        isDeptStaff(existing().department) ||
+        (existing().department == 'education_training' && isTeacher()) ||
+        (existing().department == 'education_training' && existing().recordedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().recordedByUid))
+      );
+    }
+
+    match /studentDirectory/{studentUid} {
+      allow get: if isValidId(studentUid) && (
+        isBootstrappedAdmin() ||
+        isDeptStaff('hr_admin') ||
+        existing().status == 'approved'
+      );
+      allow list: if isBootstrappedAdmin() || existing().status == 'approved';
+      allow create: if isValidId(studentUid) &&
+        (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+        isValidStudentDirectory(incoming()) &&
+        incoming().studentUid == studentUid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(studentUid) &&
+        (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+        isValidStudentDirectory(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'baptismalName', 'classLevel', 'studyMode', 'department', 'status', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(studentUid) && (isBootstrappedAdmin() || isDeptStaff('hr_admin'));
+    }
+
+    match /studentAlerts/{alertId} {
+      allow get: if isValidId(alertId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().authorId == request.auth.uid) ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().authorId == request.auth.uid);
+      allow create: if isValidId(alertId) &&
+        isValidStudentAlert(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrappedAdmin() ||
+          (incoming().senderDepartment == 'teacher' && isTeacher()) ||
+          (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
+        );
+      allow update: if isValidId(alertId) &&
+        isValidStudentAlert(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().alertType == existing().alertType &&
+        incoming().title == existing().title &&
+        incoming().message == existing().message &&
+        incoming().priority == existing().priority &&
+        incoming().senderDepartment == existing().senderDepartment &&
+        incoming().senderName == existing().senderName &&
+        incoming().relatedId == existing().relatedId &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().isRead == true &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']) &&
+        (
+          existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+          isBootstrappedAdmin() ||
+          (isEmailVerified() && existing().authorId == request.auth.uid)
+        );
+      allow delete: if isValidId(alertId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().authorId == request.auth.uid)
+      );
+    }
+
+    match /emailDispatches/{dispatchId} {
+      allow get: if isValidId(dispatchId) && isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(dispatchId) &&
+        isBootstrappedAdmin() &&
+        isValidEmailDispatch(incoming()) &&
+        incoming().triggeredByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(dispatchId) && isBootstrappedAdmin();
+    }
+
+    match /libraryDocuments/{documentId} {
+      allow get, list: if true;
+      allow create: if isValidId(documentId) &&
+        isValidLibraryDocument(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(documentId) &&
+        (
+          isTeacher() ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidLibraryDocument(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'contentAm',
+          'category', 'classLevel', 'authorName', 'publishedYear',
+          'pageCount', 'sourceLabel', 'pdfUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(documentId) && (
+        isTeacher() ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /studentCertificates/{certId} {
+      allow get: if isValidId(certId) && (
+        isDeptStaff('education_training') ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
+        isEmailVerified() && (
+          isBootstrappedAdmin() ||
+          existing().issuedByUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
+      );
+      allow create: if isValidId(certId) &&
+        isDeptStaff('education_training') &&
+        isValidStudentCertificate(incoming()) &&
+        incoming().issuedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(certId) &&
+        isDeptStaff('education_training') &&
+        isValidStudentCertificate(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().certificateCode == existing().certificateCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().issuedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'baptismalName', 'academicYear', 'fromClassLevel',
+          'toClassLevel', 'certType', 'averageScore', 'rankLabel', 'remarks',
+          'issuedByName', 'issuedDate', 'staffEmails', 'issuedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(certId) && isDeptStaff('education_training');
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isTeacher() ||
+        existing().status == 'open' ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+      allow list: if existing().status == 'open' ||
+        (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().authorId == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(assignmentId) &&
+        isValidAssignment(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(assignmentId) &&
+        (
+          isTeacher() ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidAssignment(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'titleEn', 'descriptionAm', 'taskType', 'classLevel',
+          'subjectLabel', 'dueDate', 'maxScore', 'status', 'authorName',
+          'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(assignmentId) && (
+        isTeacher() ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /assignmentSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isTeacher() ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        (existing().gradedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().gradedByUid))
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().gradedByUid >= 'tea_0' && existing().gradedByUid < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().gradedByUid == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(submissionId) &&
+        isValidAssignmentSubmission(incoming()) &&
+        submissionId == (incoming().assignmentId + '_' + incoming().studentUid) &&
+        exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isTeacher() &&
+            incoming().gradedByUid == request.auth.uid
+          ) ||
+          isApprovedPhoneTeacher(incoming().gradedByUid) ||
+          (
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.status == 'open' &&
+            incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
+            exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+            get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+            incoming().status == 'submitted' &&
+            incoming().score == 0 &&
+            incoming().teacherFeedback == '' &&
+            incoming().gradedByUid == '' &&
+            incoming().gradedByName == '' &&
+            incoming().responseText.size() >= 2
+          )
+        );
+      allow update: if isValidId(submissionId) &&
+        isValidAssignmentSubmission(incoming()) &&
+        incoming().assignmentId == existing().assignmentId &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (
+              (isTeacher() && incoming().gradedByUid == request.auth.uid) ||
+              isApprovedPhoneTeacher(incoming().gradedByUid)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'score', 'status', 'teacherFeedback', 'gradedByUid',
+              'gradedByName', 'staffEmails', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'submitted' &&
+            incoming().status == 'submitted' &&
+            incoming().score == 0 &&
+            incoming().teacherFeedback == '' &&
+            incoming().gradedByUid == '' &&
+            incoming().gradedByName == '' &&
+            incoming().responseText.size() >= 2 &&
+            existing().studentUid.matches('^stu_[0-9]{9,15}$') &&
+            exists(/databases/$(database)/documents/assignments/$(existing().assignmentId)) &&
+            get(/databases/$(database)/documents/assignments/$(existing().assignmentId)).data.status == 'open' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['responseText', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(submissionId) && (
+        isTeacher() ||
+        (existing().gradedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().gradedByUid))
+      );
+    }
+
+    match /memberContributions/{contribId} {
+      allow get: if isValidId(contribId) && (
+        isDeptStaff('finance_property') ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
+        isEmailVerified() && (
+          isBootstrappedAdmin() ||
+          existing().recordedByUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
+      );
+      allow create: if isValidId(contribId) &&
+        isDeptStaff('finance_property') &&
+        isValidMemberContribution(incoming()) &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(contribId) &&
+        isDeptStaff('finance_property') &&
+        isValidMemberContribution(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().receiptNumber == existing().receiptNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'baptismalName', 'classLevel', 'category',
+          'monthLabel', 'amountEtb', 'paymentMethod', 'paidDate', 'notes',
+          'recordedByName', 'staffEmails', 'recordedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(contribId) && isDeptStaff('finance_property');
+    }
+
+    match /schoolExpenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isDeptStaff('finance_property');
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().recordedByUid == request.auth.uid ||
+        request.auth.token.email in existing().staffEmails
+      );
+      allow create: if isValidId(expenseId) &&
+        isDeptStaff('finance_property') &&
+        isValidSchoolExpense(incoming()) &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(expenseId) &&
+        isDeptStaff('finance_property') &&
+        isValidSchoolExpense(incoming()) &&
+        incoming().voucherNumber == existing().voucherNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'amountEtb', 'paymentMethod', 'expenseDate',
+          'notes', 'recordedByName', 'staffEmails', 'recordedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(expenseId) && isDeptStaff('finance_property');
+    }
+
+    match /spiritualQuestions/{questionId} {
+      allow get: if isValidId(questionId) && (
+        existing().isPublicFaq == true ||
+        isTeacher() ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        (existing().answeredByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().answeredByUid))
+      );
+      allow list: if existing().isPublicFaq == true ||
+        (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().answeredByUid >= 'tea_0' && existing().answeredByUid < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().answeredByUid == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(questionId) &&
+        isValidSpiritualQuestion(incoming()) &&
+        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        incoming().status == 'pending' &&
+        incoming().answerBody == '' &&
+        incoming().answeredByUid == '' &&
+        incoming().answeredByName == '' &&
+        incoming().isPublicFaq == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) &&
+        isValidSpiritualQuestion(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().answeredByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().answeredByUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'answerBody', 'answeredByName', 'answeredByUid',
+          'isPublicFaq', 'category', 'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(questionId) && (
+        isTeacher() ||
+        (existing().answeredByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().answeredByUid))
+      );
+    }
+
+    match /teachers/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && request.auth.uid == teacherUid)
+      );
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow create: if isValidId(teacherUid) &&
+        isBootstrappedAdmin() &&
+        isValidTeacherRecord(incoming()) &&
+        teacherUid == incoming().uid &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherUid) &&
+        isBootstrappedAdmin() &&
+        isValidTeacherRecord(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'baptismalName', 'phone',
+          'specialization', 'assignedClasses', 'assignedSubjects',
+          'status', 'addedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(teacherUid) && isBootstrappedAdmin();
+    }
+
+    match /teacherAccessRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().uid == request.auth.uid)
+      );
+      allow list: if isEmailVerified() && (
+        isBootstrappedAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow create: if isEmailVerified() &&
+        isValidId(requestId) &&
+        isValidTeacherAccessRequest(incoming()) &&
+        requestId == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isBootstrappedAdmin() &&
+        isValidTeacherAccessRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'assignedClasses', 'assignedSubjects', 'updatedAt'
+        ]);
+      allow delete: if isValidId(requestId) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && existing().uid == request.auth.uid)
+      );
+    }
+
+    match /teacherAccounts/{accountId} {
+      allow get: if isValidId(accountId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(accountId) &&
+        isValidTeacherAccount(incoming()) &&
+        accountId == ('tea_' + incoming().phoneKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().status == 'pending' ||
+          (isBootstrappedAdmin() && incoming().status == 'approved')
+        );
+      allow update: if isValidId(accountId) &&
+        isValidTeacherAccount(incoming()) &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().phone == existing().phone &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isBootstrappedAdmin() &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedClasses', 'assignedSubjects', 'specialization',
+              'notes', 'status', 'rejectionReason', 'updatedAt'
+            ])
+          ) ||
+          (
+            isBootstrappedAdmin() &&
+            incoming().status == existing().status &&
+            incoming().fullName == existing().fullName &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'approved' &&
+            incoming().status == 'approved' &&
+            incoming().firstName == existing().firstName &&
+            incoming().fatherName == existing().fatherName &&
+            incoming().grandfatherName == existing().grandfatherName &&
+            incoming().fullName == existing().fullName &&
+            incoming().gender == existing().gender &&
+            incoming().age == existing().age &&
+            incoming().assignedClasses == existing().assignedClasses &&
+            incoming().assignedSubjects == existing().assignedSubjects &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'baptismalName', 'educationLevel', 'specialization',
+              'experienceYears', 'previousServiceChurch', 'email',
+              'address', 'notes', 'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'rejected' &&
+            incoming().status == 'pending' &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'fatherName', 'grandfatherName', 'fullName',
+              'baptismalName', 'gender', 'age', 'educationLevel',
+              'specialization', 'experienceYears', 'previousServiceChurch',
+              'email', 'address', 'assignedClasses', 'assignedSubjects',
+              'notes', 'status', 'rejectionReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(accountId) && isBootstrappedAdmin();
+    }
+
+    match /pinResetRequests/{requestId} {
+      allow get: if isValidId(requestId) && isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(requestId) &&
+        isValidPinResetRequest(incoming()) &&
+        incoming().status == 'pending' &&
+        !('resolvedByUid' in incoming()) &&
+        !('adminNote' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().accountRole == 'student' &&
+            exists(/databases/$(database)/documents/studentAccounts/$('stu_' + incoming().phoneKey))
+          ) ||
+          (
+            incoming().accountRole == 'teacher' &&
+            exists(/databases/$(database)/documents/teacherAccounts/$('tea_' + incoming().phoneKey))
+          )
+        );
+      allow update: if isValidId(requestId) &&
+        isBootstrappedAdmin() &&
+        isValidPinResetRequest(incoming()) &&
+        incoming().accountRole == existing().accountRole &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().phone == existing().phone &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolvedByUid', 'adminNote', 'updatedAt'
+        ]);
+      allow delete: if isValidId(requestId) && isBootstrappedAdmin();
+    }
+
+    match /classTimetables/{entryId} {
+      allow get, list: if true;
+      allow create: if isValidId(entryId) &&
+        isValidClassTimetable(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(entryId) &&
+        (
+          isTeacher() ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidClassTimetable(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'classLevel', 'dayType', 'startTime', 'endTime',
+          'subjectLabel', 'teacherName', 'roomLabel', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId) && (
+        isTeacher() ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /absenceRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isTeacher() ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().reviewedByUid >= 'tea_0' && existing().reviewedByUid < 'tea_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().reviewedByUid == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(requestId) &&
+        isValidAbsenceRequest(incoming()) &&
+        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        incoming().status == 'pending' &&
+        incoming().staffNote == '' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByName == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isValidAbsenceRequest(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().absenceDate == existing().absenceDate &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().reviewedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().reviewedByUid) ||
+          delegateCan(incoming().reviewedByUid, existing().classLevel, 'excuses')
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'staffNote', 'reviewedByUid', 'reviewedByName', 'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(requestId) && (
+        isTeacher() ||
+        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
+      );
+    }
+
+    match /serviceRosters/{rosterId} {
+      allow get: if isValidId(rosterId);
+      allow list: if true;
+      allow create: if isValidId(rosterId) &&
+        isValidServiceRoster(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          ((isTeacher() || isDeptStaff('program_gubae') || isDeptStaff('mezmur_arts')) && incoming().authorId == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().authorId)
+        );
+      allow update: if isValidId(rosterId) &&
+        (
+          isTeacher() ||
+          isDeptStaff('program_gubae') ||
+          isDeptStaff('mezmur_arts') ||
+          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+        ) &&
+        isValidServiceRoster(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dutyDate', 'dayType', 'classLevel', 'dutyRole',
+          'dutyTitle', 'assignedNames', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(rosterId) && (
+        isTeacher() ||
+        isDeptStaff('program_gubae') ||
+        isDeptStaff('mezmur_arts') ||
+        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+      );
+    }
+
+    match /propertyItems/{itemId} {
+      allow get: if isValidId(itemId) && isDeptStaff('finance_property');
+      allow list: if isDeptStaff('finance_property');
+      allow create: if isValidId(itemId) &&
+        isDeptStaff('finance_property') &&
+        isValidPropertyItem(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId) &&
+        isDeptStaff('finance_property') &&
+        isValidPropertyItem(incoming()) &&
+        incoming().itemCode == existing().itemCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'totalQuantity', 'availableQuantity',
+          'location', 'notes', 'authorId', 'updatedAt'
+        ]);
+      allow delete: if isValidId(itemId) && isDeptStaff('finance_property');
+    }
+
+    match /propertyLoans/{loanId} {
+      allow get: if isValidId(loanId) && isDeptStaff('finance_property');
+      allow list: if isDeptStaff('finance_property') || (
+        isEmailVerified() && (
+          existing().recordedByUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
+      );
+      allow create: if isValidId(loanId) &&
+        isDeptStaff('finance_property') &&
+        isValidPropertyLoan(incoming()) &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(loanId) &&
+        isDeptStaff('finance_property') &&
+        isValidPropertyLoan(incoming()) &&
+        incoming().loanCode == existing().loanCode &&
+        incoming().itemId == existing().itemId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'itemName', 'category', 'quantity', 'borrowerName', 'borrowerPhone',
+          'borrowerUid', 'borrowDate', 'dueDate', 'returnDate', 'status',
+          'returnCondition', 'notes', 'recordedByName', 'recordedByUid',
+          'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(loanId) && isDeptStaff('finance_property');
+    }
+
+    match /studentDelegates/{studentUid} {
+      allow get: if isValidId(studentUid);
+      allow list: if isBootstrappedAdmin() ||
+        isDeptStaff('hr_admin') ||
+        isTeacher() ||
+        existing().status == 'active';
+      allow create: if isValidId(studentUid) &&
+        isValidStudentDelegate(incoming()) &&
+        incoming().studentUid == studentUid &&
+        exists(/databases/$(database)/documents/studentAccounts/$(studentUid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.status == 'approved' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          ((isBootstrappedAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().assignedByUid)
+        );
+      allow update: if isValidId(studentUid) &&
+        isValidStudentDelegate(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          ((isBootstrappedAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().assignedByUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'baptismalName', 'classLevel', 'titleAm',
+          'canTakeAttendance', 'canReviewExcuses', 'canSendClassAlerts',
+          'canLogClassReport', 'status', 'assignedByUid', 'assignedByName', 'updatedAt'
+        ]);
+      allow delete: if isValidId(studentUid) && (
+        isBootstrappedAdmin() ||
+        isDeptStaff('hr_admin') ||
+        isTeacher() ||
+        (existing().assignedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().assignedByUid))
+      );
+    }
+
+    match /classSessionLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        isTeacher() ||
+        existing().delegateUid.matches('^stu_[0-9]{9,15}$') ||
+        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
+      );
+      allow list: if (existing().delegateUid >= 'stu_0' && existing().delegateUid < 'stu_:') ||
+        isTeacher() || (
+          isEmailVerified() && (
+            existing().reviewedByUid == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(logId) &&
+        isValidClassSessionLog(incoming()) &&
+        delegateCan(incoming().delegateUid, incoming().classLevel, 'reports') &&
+        incoming().status == 'submitted' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByName == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(logId) &&
+        isValidClassSessionLog(incoming()) &&
+        incoming().delegateUid == existing().delegateUid &&
+        incoming().classLevel == existing().classLevel &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().reviewedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().reviewedByUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedByUid', 'reviewedByName', 'staffEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(logId) && (
+        isTeacher() ||
+        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
+      );
+    }
+
+    match /contactMessages/{messageId} {
+      allow get: if isValidId(messageId) && (isBootstrappedAdmin() || isDeptStaff('info_relations'));
+      allow list: if isBootstrappedAdmin() || isDeptStaff('info_relations');
+      allow create: if isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().status == 'new' &&
+        incoming().adminNote == '' &&
+        incoming().resolvedByUid == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(messageId) &&
+        (isBootstrappedAdmin() || isDeptStaff('info_relations')) &&
+        isValidContactMessage(incoming()) &&
+        incoming().fullName == existing().fullName &&
+        incoming().phone == existing().phone &&
+        incoming().email == existing().email &&
+        incoming().subject == existing().subject &&
+        incoming().message == existing().message &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'resolvedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(messageId) && (isBootstrappedAdmin() || isDeptStaff('info_relations'));
+    }
+
+    match /galleryPhotos/{photoId} {
+      allow get: if isValidId(photoId);
+      allow list: if true;
+      allow create: if isValidId(photoId) &&
+        (isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
+        isValidGalleryPhoto(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(photoId) &&
+        (isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
+        isValidGalleryPhoto(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleAm', 'captionAm', 'category', 'imageUrl', 'takenDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(photoId) && (
+        isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')
+      );
+    }
+
+    match /classCurricula/{classLevel} {
+      allow get: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'];
+      allow list: if true;
+      allow create: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        (isBootstrappedAdmin() || isDeptStaff('education_training')) &&
+        isValidClassCurriculum(incoming()) &&
+        incoming().classLevel == classLevel &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        (isBootstrappedAdmin() || isDeptStaff('education_training')) &&
+        isValidClassCurriculum(incoming()) &&
+        incoming().classLevel == existing().classLevel &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'subjects', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]);
+      allow delete: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        (isBootstrappedAdmin() || isDeptStaff('education_training'));
+    }
+  }
+}

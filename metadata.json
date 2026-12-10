@@ -1,0 +1,6 @@
+{
+  "name": "Debre Tabor St. Michael Sunday School",
+  "description": "Bilingual Amharic and English portal for Debre Tabor Kidus Mikael Senbet Timihirt Bet with teachings, mezmur archive, schedules, member registration, and admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
