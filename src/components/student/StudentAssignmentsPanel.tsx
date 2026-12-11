@@ -103,31 +103,28 @@ export function StudentAssignmentsPanel({
   };
 
   return (
-    <div className="space-y-6">
-      {/* KPI & Intro */}
-      <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Compact Header & Counts */}
+      <div className="pb-4 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold text-[#8B1E1E]">
-            ❖ የቃል ፈተና፣ የቃል ጥናት እና የቤት ሥራ ❖
-          </p>
-          <h3 className="text-lg font-bold text-[#0B53A6] mt-0.5">
-            ለ{CLASS_LEVEL_LABELS[studentClass]} የተሰጡ ሥራዎች
+          <h3 className="text-base sm:text-lg font-bold text-[#143A6B]">
+            የቤት ሥራ እና የቃል ፈተና · {CLASS_LEVEL_LABELS[studentClass]}
           </h3>
           <p className="text-xs text-[#5C4E3D] mt-0.5">
-            የቤት ሥራዎን ይላኩ ወይም የቃል ፈተና ውጤትዎን እና የመምህር አስተያየት ይከታተሉ።
+            የተሰጡ ሥራዎችን ይመልሱ እና የመምህር ውጤት ይከታተሉ።
           </p>
         </div>
 
         <div className="flex items-center gap-6">
           <div>
             <span className="text-[11px] text-[#5C4E3D] block">ክፍት ሥራዎች</span>
-            <span className="font-mono text-xl font-bold tabular-nums text-[#0B53A6]">
+            <span className="font-mono text-lg font-bold tabular-nums text-[#0B53A6]">
               {relevantAssignments.length}
             </span>
           </div>
           <div>
-            <span className="text-[11px] text-[#5C4E3D] block">የተመለሱ/የታረሙ</span>
-            <span className="font-mono text-xl font-bold tabular-nums text-emerald-700">
+            <span className="text-[11px] text-[#5C4E3D] block">የታረሙ</span>
+            <span className="font-mono text-lg font-bold tabular-nums text-emerald-700">
               {gradedCount}
             </span>
           </div>

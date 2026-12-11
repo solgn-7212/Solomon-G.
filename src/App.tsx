@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from './firebase';
 import { SEVEN_DEPARTMENT_KEYS } from './data/departmentWorkspaces';
-import { syncDynamicClassCurricula } from './data/educationCurriculum';
+import {
+  syncDynamicClassCurricula,
+  syncDynamicMarkSchemes,
+} from './data/educationCurriculum';
 import {
   checkIsUserAdmin,
   subscribeActiveStudentNotifications,
@@ -33,6 +36,7 @@ import {
   subscribeEvents,
   subscribeExamsForStaff,
   subscribeExpensesForStaff,
+  subscribeFinancePaymentSubmissions,
   subscribeGalleryPhotos,
   subscribeMezmurs,
   subscribeOpenAssignments,
@@ -54,10 +58,12 @@ import {
   subscribeStudentDirectory,
   subscribeStudentOwnAttendance,
   subscribeStudentOwnResults,
+  subscribeStudentPaymentSubmissions,
   subscribeStudentPersonalAlerts,
   subscribeStudentResultsForStaff,
   subscribeStudentSpiritualQuestions,
   subscribeStudentSubmissions,
+  subscribeSubjectMarkSchemes,
   subscribeSubmissionsForStaff,
   subscribeTeacherAccountById,
   subscribeTeachers,
@@ -102,6 +108,7 @@ import {
   StudentDelegate,
   StudentDirectoryEntry,
   StudentNotification,
+  StudentPaymentSubmission,
   StudentSession,
   TeacherAccessRequest,
   TeacherAccount,
@@ -195,6 +202,9 @@ function AppContent() {
     AssignmentSubmission[]
   >([]);
   const [studentContributions, setStudentContributions] = useState<MemberContribution[]>([]);
+  const [studentPaymentSubmissions, setStudentPaymentSubmissions] = useState<
+    StudentPaymentSubmission[]
+  >([]);
   const [studentMyQuestions, setStudentMyQuestions] = useState<SpiritualQuestion[]>([]);
   const [publicFaqQuestions, setPublicFaqQuestions] = useState<SpiritualQuestion[]>([]);
 
@@ -205,6 +215,9 @@ function AppContent() {
     AssignmentSubmission[]
   >([]);
   const [adminContributions, setAdminContributions] = useState<MemberContribution[]>([]);
+  const [adminPaymentSubmissions, setAdminPaymentSubmissions] = useState<
+    StudentPaymentSubmission[]
+  >([]);
   const [adminExpenses, setAdminExpenses] = useState<SchoolExpense[]>([]);
   const [adminPropertyItems, setAdminPropertyItems] = useState<PropertyItem[]>([]);
   const [adminPropertyLoans, setAdminPropertyLoans] = useState<PropertyLoan[]>([]);
@@ -501,6 +514,10 @@ function AppContent() {
       (items) => syncDynamicClassCurricula(items, true),
       () => syncDynamicClassCurricula([], true)
     );
+    const unsubMarkSchemes = subscribeSubjectMarkSchemes(
+      (items) => syncDynamicMarkSchemes(items),
+      () => syncDynamicMarkSchemes([])
+    );
     return () => {
       unsubTimetables();
       unsubRosters();
@@ -508,6 +525,7 @@ function AppContent() {
       unsubGallery();
       unsubFaqQa();
       unsubClassCurricula();
+      unsubMarkSchemes();
     };
   }, []);
 
@@ -578,6 +596,7 @@ function AppContent() {
       setOpenAssignments([]);
       setStudentAssignmentSubmissions([]);
       setStudentContributions([]);
+      setStudentPaymentSubmissions([]);
       setStudentMyQuestions([]);
       setStudentDelegate(null);
       return;
@@ -628,6 +647,11 @@ function AppContent() {
       setStudentContributions,
       () => setStudentContributions([])
     );
+    const unsubPaymentSubs = subscribeStudentPaymentSubmissions(
+      approvedStudentUid,
+      setStudentPaymentSubmissions,
+      () => setStudentPaymentSubmissions([])
+    );
     const unsubMyQa = subscribeStudentSpiritualQuestions(
       approvedStudentUid,
       setStudentMyQuestions,
@@ -649,6 +673,7 @@ function AppContent() {
       unsubOpenAssign();
       unsubAssignSubs();
       unsubContribs();
+      unsubPaymentSubs();
       unsubMyQa();
       unsubDelegate();
     };
@@ -829,6 +854,10 @@ function AppContent() {
       setAdminContributions,
       () => setAdminContributions([])
     );
+    const unsubAdminPaymentSubs = subscribeFinancePaymentSubmissions(
+      setAdminPaymentSubmissions,
+      () => setAdminPaymentSubmissions([])
+    );
     const unsubAdminExpenses = subscribeExpensesForStaff(
       adminEmail,
       true,
@@ -892,6 +921,7 @@ function AppContent() {
       unsubAdminAssign();
       unsubAdminAssignSubs();
       unsubAdminContribs();
+      unsubAdminPaymentSubs();
       unsubAdminExpenses();
       unsubAdminPropItems();
       unsubAdminPropLoans();
@@ -989,7 +1019,7 @@ function AppContent() {
     );
     const unsubTQa = subscribeSpiritualQuestionsForStaff(
       staffEmail,
-      true,
+      useGlobalScope,
       setTeacherSpiritualQuestions,
       () => setTeacherSpiritualQuestions([])
     );
@@ -1013,7 +1043,8 @@ function AppContent() {
     const unsubTAbsences = subscribeAllAbsenceRequests(
       setTeacherAbsenceRequests,
       () => setTeacherAbsenceRequests([]),
-      300
+      300,
+      useGlobalScope
     );
     const unsubTNotifs = subscribeDeptStudentNotifications(
       actorUid,
@@ -1170,6 +1201,7 @@ function AppContent() {
         assignments={adminAssignments}
         assignmentSubmissions={adminAssignmentSubmissions}
         contributions={adminContributions}
+        paymentSubmissions={adminPaymentSubmissions}
         expenses={adminExpenses}
         propertyItems={adminPropertyItems}
         propertyLoans={adminPropertyLoans}
@@ -1281,6 +1313,7 @@ function AppContent() {
       openAssignments={openAssignments}
       studentAssignmentSubmissions={studentAssignmentSubmissions}
       studentContributions={studentContributions}
+      studentPaymentSubmissions={studentPaymentSubmissions}
       studentMyQuestions={studentMyQuestions}
       publicFaqQuestions={publicFaqQuestions}
       dataLoading={dataLoading}

@@ -70,6 +70,7 @@ import {
   StudentCertificate,
   StudentDelegate,
   StudentNotification,
+  StudentPaymentSubmission,
   StudentSession,
   Teaching,
   TeachingCategory,
@@ -119,6 +120,8 @@ const ALERT_TYPE_LABELS: Record<StudentAlertType, string> = {
   welcome: '❖ እንኳን ደህና መጡ',
   upcoming_exam: '❖ የፈተና ማሳሰቢያ',
   missing_attendance: '⚠ የተገኝነት ማንቂያ',
+  payment_approved: '✓ የክፍያ ማረጋገጫ ጸድቋል',
+  payment_rejected: '✕ የክፍያ ማረጋገጫ ውድቅ ሆኗል',
   custom: '❖ የግል መልእክት',
 };
 
@@ -151,6 +154,7 @@ interface PublicSiteProps {
   openAssignments?: Assignment[];
   studentAssignmentSubmissions?: AssignmentSubmission[];
   studentContributions?: MemberContribution[];
+  studentPaymentSubmissions?: StudentPaymentSubmission[];
   studentMyQuestions?: SpiritualQuestion[];
   publicFaqQuestions?: SpiritualQuestion[];
   dataLoading: boolean;
@@ -189,6 +193,7 @@ export function PublicSite(props: PublicSiteProps) {
     openAssignments = [],
     studentAssignmentSubmissions = [],
     studentContributions = [],
+    studentPaymentSubmissions = [],
     studentMyQuestions = [],
     publicFaqQuestions = [],
     dataLoading,
@@ -824,7 +829,7 @@ export function PublicSite(props: PublicSiteProps) {
             <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#FBF4E2] border border-[#C9973E] flex items-center justify-center shrink-0">
               <EthiopianCrossMark className="w-4 h-4 sm:w-5 sm:h-5" />
             </span>
-            <span className="truncate">{t.brandShort}</span>
+            <span className="truncate">{t.brandFull}</span>
           </button>
 
           {/* Zone 2: Student learning links ONLY visible to approved students */}
@@ -1118,15 +1123,6 @@ export function PublicSite(props: PublicSiteProps) {
                           >
                             <UserCheck className="w-3.5 h-3.5" />
                             <span>የወላጅ መከታተያ</span>
-                          </button>
-                          <span aria-hidden="true" className="text-[#C4B28E]">·</span>
-                          <button
-                            type="button"
-                            onClick={() => go('teacher')}
-                            className="font-semibold text-[#143A6B] hover:text-[#8B1E1E] hover:underline inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                          >
-                            <GraduationCap className="w-3.5 h-3.5 text-[#8B1E1E]" />
-                            <span>የመምህራን መድረክ</span>
                           </button>
                         </div>
                       </div>
@@ -1550,7 +1546,7 @@ export function PublicSite(props: PublicSiteProps) {
             isShowingExams ? (
               renderBranaBookShell(
                 '❖ ምዕራፍ ፪ · የትምህርት ክፍል ❖',
-                <div className="p-5 sm:p-7 md:p-8">
+                <div className="p-4 sm:p-6 md:p-7 bg-[#FFFDF7]">
                   <StudentExamPortal
                     user={user}
                     onGoogleSignIn={onGoogleSignIn}
@@ -1569,6 +1565,8 @@ export function PublicSite(props: PublicSiteProps) {
                     assignments={openAssignments}
                     assignmentSubmissions={studentAssignmentSubmissions}
                     contributions={studentContributions}
+                    paymentSubmissions={studentPaymentSubmissions}
+                    personalAlerts={studentPersonalAlerts}
                     myQuestions={studentMyQuestions}
                     faqQuestions={publicFaqQuestions}
                     hideExamsTab={!hasAnnouncedExams}
@@ -2647,28 +2645,31 @@ export function PublicSite(props: PublicSiteProps) {
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>አባልነት ምዝገባ</span>
               </button>
-              <button
-                type="button"
-                onClick={() => go('teacher')}
-                className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white inline-flex items-center gap-1.5 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <GraduationCap className="w-3.5 h-3.5 text-amber-200" />
-                <span>የመምህራን መድረክ</span>
-              </button>
             </nav>
           </div>
 
           <div className="pt-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/75">
             <p className="text-center sm:text-left">© 2026 {t.footer.rights}</p>
-            <button
-              type="button"
-              onClick={() => go('admin')}
-              aria-label="የአስተዳደር መግቢያ"
-              className="px-2.5 py-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 inline-flex items-center gap-1.5 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>የአስተዳደር መግቢያ</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => go('teacher')}
+                aria-label="የመምህር መግቢያ"
+                className="px-2.5 py-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 inline-flex items-center gap-1.5 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>የመምህር መግቢያ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => go('admin')}
+                aria-label="የአስተዳደር መግቢያ"
+                className="px-2.5 py-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 inline-flex items-center gap-1.5 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>የአስተዳደር መግቢያ</span>
+              </button>
+            </div>
           </div>
         </div>
       </footer>

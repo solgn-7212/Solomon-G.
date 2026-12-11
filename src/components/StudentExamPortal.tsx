@@ -23,10 +23,12 @@ import {
   computeAnnualSummary,
   getGradeStatusLabel,
   getSubjectLabel,
+  getSubjectMarkScheme,
   getSubjectShortLabel,
   getSubjectsForClass,
   normalizeClassLevel,
   useClassCurricula,
+  useSubjectMarkSchemes,
 } from '../data/educationCurriculum';
 import { UI_COPY } from '../data/translations';
 import { submitStudentExam } from '../services/firestoreService';
@@ -42,9 +44,11 @@ import {
   MemberContribution,
   SpiritualQuestion,
   StudentAccount,
+  StudentAlert,
   StudentAnnualResult,
   StudentCertificate,
   StudentDelegate,
+  StudentPaymentSubmission,
   StudentSession,
 } from '../types';
 import {
@@ -78,6 +82,8 @@ interface StudentExamPortalProps {
   assignments?: Assignment[];
   assignmentSubmissions?: AssignmentSubmission[];
   contributions?: MemberContribution[];
+  paymentSubmissions?: StudentPaymentSubmission[];
+  personalAlerts?: StudentAlert[];
   myQuestions?: SpiritualQuestion[];
   faqQuestions?: SpiritualQuestion[];
   hideExamsTab?: boolean;
@@ -143,6 +149,8 @@ export function StudentExamPortal({
   assignments = [],
   assignmentSubmissions = [],
   contributions = [],
+  paymentSubmissions = [],
+  personalAlerts = [],
   myQuestions = [],
   faqQuestions = [],
   hideExamsTab = false,
@@ -162,9 +170,6 @@ export function StudentExamPortal({
   const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudentTab>(
     hideExamsTab ? 'my_grades' : 'take_exam'
-  );
-  const [selectedCurriculumClass, setSelectedCurriculumClass] = useState<ClassLevelKey>(
-    studentSession ? normalizeClassLevel(studentSession.ageGroup) : 'kedamay'
   );
   const [subjectFilter, setSubjectFilter] = useState<'all' | AnnualSubjectKey>('all');
 
@@ -192,12 +197,12 @@ export function StudentExamPortal({
     ? normalizeClassLevel(studentSession.ageGroup)
     : null;
   const curricula = useClassCurricula();
+  const markSchemes = useSubjectMarkSchemes();
   const activeCurriculum = useMemo(
     () =>
-      curricula.find(
-        (c) => c.key === (studentClassLevel || selectedCurriculumClass)
-      ) || curricula[0],
-    [curricula, studentClassLevel, selectedCurriculumClass]
+      curricula.find((c) => c.key === (studentClassLevel || 'kedamay')) ||
+      curricula[0],
+    [curricula, studentClassLevel]
   );
 
   const classRelevantExams = useMemo(() => {
@@ -375,145 +380,58 @@ export function StudentExamPortal({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Class-Specific Curriculum Strip in Brana Style */}
-      <div className="bg-[#FBF4E2]/90 border border-[#DFCFAF] rounded-lg p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base sm:text-lg font-bold text-[#0B53A6]">
-            {t.exams.title}
-          </h2>
-          <span className="text-xs font-mono font-semibold text-[#8B1E1E] tabular-nums">
-            ❖ {activeCurriculum.labelAm} · {activeCurriculum.subjects.length} ትምህርቶች · እያንዳንዱ ከ100 ❖
-          </span>
-        </div>
-        <p className="text-xs sm:text-sm text-[#4A3E31] leading-relaxed">
-          {t.exams.subtitle}
-        </p>
-
-        {!studentClassLevel && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            {curricula.map((cls) => (
-              <button
-                key={cls.key}
-                type="button"
-                onClick={() => {
-                  setSelectedCurriculumClass(cls.key);
-                  setSubjectFilter('all');
-                }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
-                  activeCurriculum.key === cls.key
-                    ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                    : 'bg-[#FFFDF7] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
-                }`}
-              >
-                {cls.code}. {cls.labelAm} ({cls.subjects.length})
-              </button>
-            ))}
-          </div>
-        )}
-
-        {activeCurriculum.subjects.length === 0 ? (
-          <div className="bg-[#FFFDF7] border border-dashed border-[#D4C29E] rounded-md p-4 text-center">
-            <p className="text-xs font-semibold text-[#8B1E1E]">
-              ለ{activeCurriculum.labelAm} የትምህርት ዓይነቶች ገና በአስተዳዳሪ አልተሞሉም።
-            </p>
-            <p className="text-[11px] text-[#5C4E3D] mt-0.5">
-              አስተዳዳሪው የክፍሉን ትምህርቶች ሲያስገባ በዚህ ክፍል የተመዘገቡ ተማሪዎች ሁሉ እዚህ ያዩታል።
-            </p>
-          </div>
-        ) : (
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 ${
-              activeCurriculum.subjects.length >= 5
-                ? 'lg:grid-cols-5'
-                : activeCurriculum.subjects.length === 4
-                ? 'lg:grid-cols-4'
-                : activeCurriculum.subjects.length === 3
-                ? 'lg:grid-cols-3'
-                : 'lg:grid-cols-2'
-            } gap-2.5 pt-1`}
-          >
-            {activeCurriculum.subjects.map((subj) => (
-              <div
-                key={subj.key}
-                className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3"
-              >
-                <div className="flex items-center justify-between text-[11px] font-mono text-[#8B1E1E] tabular-nums mb-0.5">
-                  <span>ትምህርት {subj.code}</span>
-                  <span className="text-[#0B53A6] font-bold">/100</span>
-                </div>
-                <p className="text-xs sm:text-sm font-bold text-[#1F1915]">
-                  {subj.labelAm}
-                </p>
-                {subj.teacherName && (
-                  <p className="text-[11px] font-medium text-[#0B53A6] mt-1 truncate">
-                    መምህር፡ {subj.teacherName}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
+    <div className="space-y-5">
       {/* Authentication Gate */}
       {!hasPortalAccess ? (
         <StudentAuthGate
           embedded
           initialMode="login"
           onAuthenticated={onStudentSignInSuccess}
-          titleOverride="የተማሪ መግቢያ — ፈተና እና ውጤት"
+          titleOverride="የተማሪ መግቢያ — ውጤት፣ ክፍያ እና አገልግሎቶች"
         />
       ) : (
-        <div className="space-y-6">
-          {/* Signed-in Student Info & KPIs */}
-          <div className="bg-[#FBF4E2]/80 border border-[#DFCFAF] rounded-lg p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <p className="text-xs text-[#8B1E1E] font-bold">
-                ❖ የተረጋገጠ የተማሪ መለያ ❖
-              </p>
-              <p className="text-sm font-bold text-[#1F1915]">
-                {activeStudentName}
+        <div className="space-y-5">
+          {/* Clean Single-Level Student Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#DFCFAF]">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <h2 className="text-lg sm:text-xl font-bold text-[#143A6B] truncate">
+                  {activeStudentName}
+                </h2>
                 {studentSession?.baptismalName && (
-                  <span className="text-xs font-normal text-[#5C4E3D] ml-1.5">
+                  <span className="text-xs text-[#5C4E3D]">
                     ({studentSession.baptismalName})
                   </span>
                 )}
-                <span className="text-xs font-normal font-mono text-[#5C4E3D] ml-2">
-                  · {activeStudentIdentifier}
-                </span>
-              </p>
-              {studentSession && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <p className="text-xs text-[#0B53A6] font-medium">
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5C4E3D]">
+                {studentSession && (
+                  <span className="font-semibold text-[#8B1E1E]">
                     {CLASS_LEVEL_LABELS[studentSession.ageGroup]}
-                  </p>
-                  {isActiveDelegate && studentDelegate && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold bg-[#143A6B] text-amber-100 rounded border border-[#C9973E]/60">
-                      <ShieldCheck className="w-3 h-3 text-amber-300" />
+                  </span>
+                )}
+                {activeStudentIdentifier && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{activeStudentIdentifier}</span>
+                  </>
+                )}
+                {isActiveDelegate && studentDelegate && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#143A6B]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#0B53A6]" />
                       <span>{studentDelegate.titleAm}</span>
                     </span>
-                  )}
-                </div>
-              )}
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-5">
-              <div className="text-xs">
-                <span className="text-[#5C4E3D] block">ክፍት ፈተናዎች</span>
-                <span className="font-mono font-bold text-base text-[#0B53A6] tabular-nums">
-                  {classRelevantExams.length}
-                </span>
-              </div>
-              <div className="text-xs">
-                <span className="text-[#5C4E3D] block">የወሰዷቸው ፈተናዎች</span>
-                <span className="font-mono font-bold text-base text-[#1F1915] tabular-nums">
-                  {submissions.length}
-                </span>
-              </div>
+            <div className="flex items-center gap-4 shrink-0">
               {latestAnnualAvg !== null && (
-                <div className="text-xs">
-                  <span className="text-[#5C4E3D] block">የዓመቱ አማካይ</span>
+                <div className="text-right">
+                  <span className="text-[11px] text-[#5C4E3D] block">የዓመቱ አማካይ</span>
                   <span className="font-mono font-bold text-base text-emerald-700 tabular-nums">
                     {latestAnnualAvg} /100
                   </span>
@@ -525,7 +443,7 @@ export function StudentExamPortal({
                   if (studentSession) onStudentSignOut();
                   if (user) void onSignOut();
                 }}
-                className="px-3 py-1.5 text-xs font-medium bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#3D3329] hover:bg-[#F3E7C9] inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium bg-[#FAF7F0] border border-[#D4C29E] rounded-md text-[#3D3329] hover:bg-[#F3E7C9] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{t.register.signOut}</span>
@@ -534,13 +452,13 @@ export function StudentExamPortal({
           </div>
 
           {errorMsg && (
-            <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md text-sm p-4">
+            <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md text-sm p-3.5">
               {errorMsg}
             </div>
           )}
 
           {justSubmittedBanner && (
-            <div className="border border-emerald-400/70 bg-emerald-50/90 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="border border-emerald-400/70 bg-emerald-50/90 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                   <CheckCircle2 className="w-4 h-4" />
@@ -553,8 +471,8 @@ export function StudentExamPortal({
                   ጥሬ ነጥብ፡ {justSubmittedBanner.rawScore} / {justSubmittedBanner.totalPoints}
                 </p>
               </div>
-              <div className="bg-[#FFFDF7] border border-emerald-300 rounded-md px-5 py-3 text-center">
-                <p className="text-[11px] text-[#5C4E3D]">የእርስዎ ውጤት (ከ100)</p>
+              <div className="bg-[#FFFDF7] border border-emerald-300 rounded-md px-5 py-2.5 text-center">
+                <p className="text-[11px] text-[#5C4E3D]">ውጤት (ከ100)</p>
                 <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700">
                   {justSubmittedBanner.scoreOutOf100}{' '}
                   <span className="text-sm font-normal text-[#5C4E3D]">/100</span>
@@ -563,8 +481,8 @@ export function StudentExamPortal({
             </div>
           )}
 
-          {/* Student Portal Tabs */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-[#DFCFAF] pb-3">
+          {/* Single-Row Clean Editorial Tabs */}
+          <div className="flex items-center gap-1 sm:gap-2 border-b border-[#DFCFAF] overflow-x-auto">
             {!effectiveHideExamsTab && (
               <button
                 type="button"
@@ -572,17 +490,19 @@ export function StudentExamPortal({
                   setActiveTab('take_exam');
                   setErrorMsg(null);
                 }}
-                className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 cursor-pointer border transition-colors ${
+                className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'take_exam'
-                    ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                    : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                    ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                    : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
                 }`}
               >
                 <FileText className="w-4 h-4" />
-                <span>{t.exams.activeExamsTitle}</span>
-                <span className="font-mono text-xs tabular-nums opacity-85">
-                  ({classRelevantExams.length})
-                </span>
+                <span>ፈተናዎች</span>
+                {classRelevantExams.length > 0 && (
+                  <span className="font-mono text-xs tabular-nums opacity-80">
+                    {classRelevantExams.length}
+                  </span>
+                )}
               </button>
             )}
 
@@ -594,17 +514,17 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'my_grades'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <Award className="w-4 h-4" />
-              <span>{t.exams.myResultsTitle}</span>
+              <span>ውጤቴ</span>
               {certificates.length > 0 && (
-                <span className="font-mono text-xs tabular-nums opacity-85">
-                  ({certificates.length})
+                <span className="font-mono text-xs tabular-nums opacity-80">
+                  {certificates.length}
                 </span>
               )}
             </button>
@@ -617,17 +537,19 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'assignments'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <BookOpenCheck className="w-4 h-4" />
-              <span>የቃል ሥራ / የቤት ሥራ</span>
-              <span className="font-mono text-xs tabular-nums opacity-85">
-                ({assignments.length})
-              </span>
+              <span>የቤት ሥራ</span>
+              {assignments.length > 0 && (
+                <span className="font-mono text-xs tabular-nums opacity-80">
+                  {assignments.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -638,17 +560,19 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'my_attendance'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <Calendar className="w-4 h-4" />
-              <span>የተገኝነት ካርታ</span>
-              <span className="font-mono text-xs tabular-nums opacity-85">
-                ({attendanceRecords.length})
-              </span>
+              <span>ተገኝነት</span>
+              {attendanceRecords.length > 0 && (
+                <span className="font-mono text-xs tabular-nums opacity-80">
+                  {attendanceRecords.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -659,17 +583,19 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'contributions'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <Coins className="w-4 h-4" />
-              <span>መዋጮ እና ደረሰኝ</span>
-              <span className="font-mono text-xs tabular-nums opacity-85">
-                ({contributions.length})
-              </span>
+              <span>መዋጮ እና ክፍያ</span>
+              {paymentSubmissions.filter((p) => p.status === 'pending').length > 0 && (
+                <span className="font-mono text-xs tabular-nums text-[#8B1E1E] font-bold">
+                  {paymentSubmissions.filter((p) => p.status === 'pending').length}
+                </span>
+              )}
             </button>
 
             <button
@@ -680,10 +606,10 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'spiritual_qa'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <MessageCircleQuestion className="w-4 h-4" />
@@ -698,10 +624,10 @@ export function StudentExamPortal({
                 setExamEndsAtMs(null);
                 setErrorMsg(null);
               }}
-              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'my_profile'
-                  ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                  : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
               }`}
             >
               <UserCheck className="w-4 h-4" />
@@ -717,14 +643,14 @@ export function StudentExamPortal({
                   setExamEndsAtMs(null);
                   setErrorMsg(null);
                 }}
-                className={`px-3.5 py-2 text-xs sm:text-sm font-bold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                className={`px-3 py-2.5 text-xs sm:text-sm font-semibold border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'delegate'
-                    ? 'bg-[#143A6B] text-white border-[#143A6B] shadow-xs'
-                    : 'bg-[#FDF1D6] text-[#143A6B] border-[#C9973E] hover:bg-[#F6E2B3]'
+                    ? 'border-[#8B1E1E] text-[#8B1E1E]'
+                    : 'border-transparent text-[#143A6B] hover:border-[#C9973E]'
                 }`}
               >
                 <ShieldCheck className="w-4 h-4" />
-                <span>የክፍል ተጠሪ አገልግሎት</span>
+                <span>የክፍል ተጠሪ</span>
               </button>
             )}
           </div>
@@ -1118,15 +1044,15 @@ export function StudentExamPortal({
               TAB 2: MY CLASS ANNUAL RESULT CARD (/100 EACH)
              ================================================================= */}
           {activeTab === 'my_grades' && (
-            <div className="space-y-8">
+            <div className="space-y-6">
               {studentResults.length === 0 ? (
-                <div className="border border-[#DFCFAF] rounded-lg p-8 text-center space-y-2 bg-[#FBF4E2]/70">
-                  <Award className="w-8 h-8 text-[#0B53A6]/60 mx-auto" />
+                <div className="py-10 px-4 text-center space-y-2 border border-dashed border-[#DFCFAF] rounded-lg bg-[#FAF7F0]">
+                  <Award className="w-7 h-7 text-[#0B53A6]/60 mx-auto" />
                   <p className="text-sm font-bold text-[#1F1915]">
                     የዓመቱ ይፋዊ ውጤትዎ ገና አልተመዘገበም
                   </p>
-                  <p className="text-xs text-[#4A3E31] max-w-lg mx-auto leading-relaxed">
-                    የትምህርት እና ስልጠና ክፍል መምህራን የክፍልዎን ትምህርቶች ውጤት (እያንዳንዱ ከ100) በመለያዎ ({activeStudentIdentifier}) ሲመዘግቡ እዚህ በራሱ ይታያል።
+                  <p className="text-xs text-[#5C4E3D] max-w-md mx-auto">
+                    መምህራን የክፍልዎን ውጤት (ከ100) ሲመዘግቡ እዚህ በራሱ ይታያል።
                   </p>
                 </div>
               ) : (
@@ -1195,6 +1121,14 @@ export function StudentExamPortal({
                           >
                             {resSubjects.map((subj) => {
                               const val = Math.min(100, Math.max(0, res.scores[subj.key] ?? 0));
+                              const compScores = res.componentScores?.[subj.key];
+                              const scheme = getSubjectMarkScheme(
+                                res.classLevel,
+                                subj.key,
+                                markSchemes
+                              );
+                              const hasCompBreakdown =
+                                Boolean(compScores && Object.keys(compScores).length > 0);
                               const toneClass =
                                 val >= 80
                                   ? 'tone-emerald'
@@ -1224,6 +1158,33 @@ export function StudentExamPortal({
                                       /100
                                     </span>
                                   </p>
+                                  {hasCompBreakdown && compScores && (
+                                    <div className="pt-2 border-t border-[#DFCFAF] space-y-1 text-[11px] text-[#4A3E31]">
+                                      {scheme && scheme.items.length > 0
+                                        ? scheme.items.map((comp) => (
+                                            <div
+                                              key={comp.id}
+                                              className="flex items-center justify-between gap-2"
+                                            >
+                                              <span className="truncate">{comp.labelAm}</span>
+                                              <span className="font-mono tabular-nums font-semibold shrink-0">
+                                                {compScores[comp.id] ?? 0}/{comp.maxPoints}
+                                              </span>
+                                            </div>
+                                          ))
+                                        : Object.entries(compScores).map(([cId, cVal]) => (
+                                            <div
+                                              key={cId}
+                                              className="flex items-center justify-between gap-2"
+                                            >
+                                              <span className="truncate">{cId}</span>
+                                              <span className="font-mono tabular-nums font-semibold shrink-0">
+                                                {cVal}
+                                              </span>
+                                            </div>
+                                          ))}
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}
@@ -1428,11 +1389,6 @@ export function StudentExamPortal({
                 </div>
               )}
 
-              {/* Academic Year Monthly Attendance Heatmap */}
-              <StudentAttendanceHeatmap
-                attendanceRecords={attendanceRecords}
-                studentName={activeStudentName}
-              />
             </div>
           )}
 
@@ -1451,7 +1407,14 @@ export function StudentExamPortal({
               TAB 4: MEMBER MONTHLY DUES & DIGITAL RECEIPTS
              ================================================================= */}
           {activeTab === 'contributions' && (
-            <StudentContributionsPanel contributions={contributions} />
+            <StudentContributionsPanel
+              studentSession={studentSession}
+              contributions={contributions}
+              paymentSubmissions={paymentSubmissions}
+              paymentAlerts={personalAlerts.filter(
+                (a) => a.alertType === 'payment_approved' || a.alertType === 'payment_rejected'
+              )}
+            />
           )}
 
           {/* =================================================================

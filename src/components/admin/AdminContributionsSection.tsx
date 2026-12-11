@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
+  CheckCircle2,
   Coins,
   Download,
+  Eye,
   Package,
   Plus,
   Receipt,
   Scale,
   Search,
+  ShieldCheck,
   Trash2,
   TrendingDown,
   TrendingUp,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { CLASS_LEVEL_LABELS, normalizeClassLevel } from '../../data/educationCurriculum';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../../firebase';
 import {
+  approvePaymentSubmission,
   createMemberContribution,
   createSchoolExpense,
   deleteMemberContribution,
   deleteSchoolExpense,
+  rejectPaymentSubmission,
 } from '../../services/firestoreService';
 import {
   ClassLevelKey,
@@ -27,20 +35,29 @@ import {
   ContributionPaymentMethod,
   ExpenseCategory,
   MemberContribution,
+  PaymentSubmissionChannel,
+  PaymentSubmissionStatus,
   PropertyItem,
   PropertyLoan,
   SchoolExpense,
   StudentAccount,
   StudentDirectoryEntry,
+  StudentPaymentSubmission,
 } from '../../types';
 import { downloadContributionReceiptPdf } from '../../utils/pdfGenerator';
 import { AdminPropertyLendingSection } from './AdminPropertyLendingSection';
 
-export type FinanceSubTab = 'contributions' | 'expenses' | 'property' | 'summary';
+export type FinanceSubTab =
+  | 'contributions'
+  | 'verifications'
+  | 'expenses'
+  | 'property'
+  | 'summary';
 
 interface AdminContributionsSectionProps {
   user: User;
   contributions: MemberContribution[];
+  paymentSubmissions?: StudentPaymentSubmission[];
   expenses?: SchoolExpense[];
   propertyItems?: PropertyItem[];
   propertyLoans?: PropertyLoan[];
@@ -78,9 +95,18 @@ const METHOD_LABELS: Record<ContributionPaymentMethod, string> = {
   other: 'ሌላ',
 };
 
+const CHANNEL_LABELS: Record<PaymentSubmissionChannel, string> = {
+  telebirr: 'ቴሌብር (Telebirr)',
+  cbe_bank: 'የኢትዮጵያ ንግድ ባንክ (CBE)',
+  cbe_birr: 'CBE Birr',
+  abyssinia_bank: 'አቢሲኒያ ባንክ (BOA)',
+  other: 'ሌላ ባንክ',
+};
+
 export function AdminContributionsSection({
   user,
   contributions,
+  paymentSubmissions = [],
   expenses = [],
   propertyItems = [],
   propertyLoans = [],
@@ -129,6 +155,16 @@ export function AdminContributionsSection({
   const [expenseSearchQuery, setExpenseSearchQuery] = useState('');
   const [expenseCatFilter, setExpenseCatFilter] = useState<'all' | ExpenseCategory>('all');
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
+
+  // Payment Verification state
+  const [verifStatusFilter, setVerifStatusFilter] = useState<'all' | PaymentSubmissionStatus>(
+    'all'
+  );
+  const [verifSearchQuery, setVerifSearchQuery] = useState('');
+  const [reviewerNotes, setReviewerNotes] = useState<Record<string, string>>({});
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [previewSubmission, setPreviewSubmission] =
+    useState<StudentPaymentSubmission | null>(null);
 
   useEffect(() => {
     if (preselectedStudentUid) {
@@ -214,6 +250,48 @@ export function AdminContributionsSection({
       );
     });
   }, [expenses, expenseCatFilter, expenseSearchQuery]);
+
+  const paymentStats = useMemo(() => {
+    const pending = paymentSubmissions.filter((p) => p.status === 'pending');
+    const approved = paymentSubmissions.filter((p) => p.status === 'approved');
+    const rejected = paymentSubmissions.filter((p) => p.status === 'rejected');
+    const approvedEtb = approved.reduce((s, p) => s + (p.amountEtb || 0), 0);
+    return {
+      pendingCount: pending.length,
+      approvedCount: approved.length,
+      rejectedCount: rejected.length,
+      approvedEtb,
+    };
+  }, [paymentSubmissions]);
+
+  const submissionsByTxKey = useMemo(() => {
+    const map = new Map<string, StudentPaymentSubmission[]>();
+    for (const item of paymentSubmissions) {
+      const list = map.get(item.txKey) ?? [];
+      list.push(item);
+      map.set(item.txKey, list);
+    }
+    return map;
+  }, [paymentSubmissions]);
+
+  const filteredPaymentSubmissions = useMemo(() => {
+    const q = verifSearchQuery.trim().toLowerCase();
+    return paymentSubmissions
+      .filter((p) => {
+        if (verifStatusFilter !== 'all' && p.status !== verifStatusFilter) return false;
+        if (!q) return true;
+        return (
+          p.studentName.toLowerCase().includes(q) ||
+          p.transactionId.toLowerCase().includes(q) ||
+          p.txKey.toLowerCase().includes(q) ||
+          p.monthLabelAm.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const order = { pending: 0, approved: 1, rejected: 2 };
+        return order[a.status] - order[b.status];
+      });
+  }, [paymentSubmissions, verifStatusFilter, verifSearchQuery]);
 
   const summaryReport = useMemo(() => {
     const totalIncome = stats.totalEtb;
@@ -400,6 +478,30 @@ export function AdminContributionsSection({
             <span>የአባላት መዋጮ (ገቢ)</span>
             <span className="font-mono text-[11px] tabular-nums opacity-80">
               {contributions.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'verifications'}
+            onClick={() => setActiveSubTab('verifications')}
+            className={`px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeSubTab === 'verifications'
+                ? 'bg-[#8B1E1E] text-white shadow-xs'
+                : 'text-[#52473A] hover:text-[#1A1612]'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>የተማሪ ክፍያ ማረጋገጫ</span>
+            <span
+              className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded ${
+                paymentStats.pendingCount > 0 && activeSubTab !== 'verifications'
+                  ? 'bg-[#8B1E1E] text-white'
+                  : 'opacity-85'
+              }`}
+            >
+              {paymentStats.pendingCount}
             </span>
           </button>
 
@@ -751,6 +853,335 @@ export function AdminContributionsSection({
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1B: STUDENT SELF-PAYMENT VERIFICATION QUEUE */}
+      {activeSubTab === 'verifications' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-4">
+              <p className="text-[11px] font-semibold text-[#5C4E3D]">ማረጋገጫ የሚጠብቁ</p>
+              <p className="text-2xl font-bold font-mono tabular-nums text-[#8B1E1E] mt-1">
+                {paymentStats.pendingCount}
+              </p>
+            </div>
+            <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-4">
+              <p className="text-[11px] font-semibold text-[#5C4E3D]">የጸደቁ ክፍያዎች</p>
+              <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                {paymentStats.approvedCount}
+              </p>
+            </div>
+            <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-4">
+              <p className="text-[11px] font-semibold text-[#5C4E3D]">ውድቅ የተደረጉ</p>
+              <p className="text-2xl font-bold font-mono tabular-nums text-[#5C4E3D] mt-1">
+                {paymentStats.rejectedCount}
+              </p>
+            </div>
+            <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-4">
+              <p className="text-[11px] font-semibold text-[#5C4E3D]">በኦንላይን የተረጋገጠ ገቢ</p>
+              <p className="text-2xl font-bold font-mono tabular-nums text-[#0B53A6] mt-1">
+                {paymentStats.approvedEtb.toLocaleString()}{' '}
+                <span className="text-xs font-normal">ብር</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-5 space-y-5">
+            <div className="border-b border-[#DFCFAF] pb-3">
+              <h3 className="text-base font-bold text-[#0B53A6] flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#8B1E1E]" />
+                <span>በተማሪዎች የተላኩ የባንክ / ቴሌብር ክፍያ ማረጋገጫዎች</span>
+              </h3>
+              <p className="text-xs text-[#5C4E3D] mt-0.5">
+                ገንዘቡ አካውንት ውስጥ መግባቱን በScreenshot እና በTransaction ID አረጋግጠው Approve ወይም Reject ያድርጉ።
+                ሲጸድቅ ደረሰኝ በራስ-ሰር ይቆረጣል፣ ለተማሪውም መልእክት ይላካል።
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-3.5 h-3.5 text-[#7A6A56] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={verifSearchQuery}
+                  onChange={(e) => setVerifSearchQuery(e.target.value)}
+                  placeholder="በተማሪ ስም፣ Transaction ID ወይም ወር ፈልግ..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#FBF4E2]/70 border border-[#D4C29E] rounded-md"
+                />
+              </div>
+
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F4EFE4] border border-[#DFCFAF] rounded-md">
+                {(
+                  [
+                    { id: 'all', label: 'ሁሉም' },
+                    { id: 'pending', label: 'በመጠባበቅ ላይ' },
+                    { id: 'approved', label: 'የጸደቁ' },
+                    { id: 'rejected', label: 'ውድቅ' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setVerifStatusFilter(tab.id)}
+                    className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                      verifStatusFilter === tab.id
+                        ? 'bg-[#143A6B] text-white'
+                        : 'text-[#4A3E31] hover:text-[#1A1612]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredPaymentSubmissions.length === 0 ? (
+              <p className="text-xs text-[#5C4E3D] text-center py-8">
+                በተመረጠው ማጣሪያ የተላከ የክፍያ ማስረጃ የለም።
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {filteredPaymentSubmissions.map((sub) => {
+                  const matchingTx = submissionsByTxKey.get(sub.txKey) || [];
+                  const otherMatching = matchingTx.filter((m) => m.id !== sub.id);
+                  const alreadyApprovedElsewhere = otherMatching.find(
+                    (m) => m.status === 'approved'
+                  );
+                  const hasDuplicateConflict = otherMatching.length > 0;
+                  const noteDraft = reviewerNotes[sub.id] ?? '';
+                  const isBusy = verifyingId === sub.id;
+
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`border rounded-lg p-4 space-y-3 ${
+                        sub.status === 'pending'
+                          ? 'bg-[#FBF4E2]/60 border-[#C9973E]'
+                          : sub.status === 'approved'
+                          ? 'bg-emerald-50/40 border-emerald-300'
+                          : 'bg-[#FDF2F2]/60 border-[#8B1E1E]/30'
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="flex items-start gap-4 flex-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSubmission(sub)}
+                            className="shrink-0 w-24 h-28 border border-[#D4C29E] rounded-md bg-white overflow-hidden relative group cursor-pointer"
+                            title="Screenshot አጉልተው ይመልከቱ"
+                          >
+                            <img
+                              src={sub.screenshotDataUrl}
+                              alt={`Receipt for ${sub.transactionId}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 bg-black/65 text-white text-[10px] py-0.5 flex items-center justify-center gap-1">
+                              <Eye className="w-3 h-3" />
+                              <span>አሳይ</span>
+                            </span>
+                          </button>
+
+                          <div className="space-y-1.5 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-[#1F1915]">
+                                {sub.studentName}
+                              </span>
+                              {sub.baptismalName && (
+                                <span className="text-xs text-[#5C4E3D]">
+                                  (ክርስትና፡ {sub.baptismalName})
+                                </span>
+                              )}
+                              <span className="px-2 py-0.5 text-[11px] font-semibold bg-white border border-[#D4C29E] rounded text-[#0B53A6]">
+                                {CLASS_LEVEL_LABELS[normalizeClassLevel(sub.classLevel)]}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-bold rounded border ${
+                                  sub.status === 'approved'
+                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    : sub.status === 'rejected'
+                                    ? 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/40'
+                                    : 'bg-amber-100 text-amber-900 border-amber-300'
+                                }`}
+                              >
+                                {sub.status === 'approved'
+                                  ? '✓ ጸድቋል'
+                                  : sub.status === 'rejected'
+                                  ? '✕ ውድቅ ተደርጓል'
+                                  : '◷ በመጠባበቅ ላይ'}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
+                              <div>
+                                <span className="text-[11px] text-[#5C4E3D] block">
+                                  ወር እና ዓመት
+                                </span>
+                                <span className="font-semibold text-[#1F1915]">
+                                  {sub.monthLabelAm}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[11px] text-[#5C4E3D] block">
+                                  የብር መጠን
+                                </span>
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                  {sub.amountEtb.toLocaleString()} ብር
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[11px] text-[#5C4E3D] block">
+                                  አካውንት / መንገድ
+                                </span>
+                                <span className="font-medium text-[#1F1915]">
+                                  {CHANNEL_LABELS[sub.paymentChannel]}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[11px] text-[#5C4E3D] block">
+                                  Transaction ID
+                                </span>
+                                <span className="font-mono font-bold text-[#0B53A6] break-all">
+                                  {sub.transactionId}
+                                </span>
+                              </div>
+                            </div>
+
+                            {sub.studentNote && (
+                              <p className="text-xs text-[#4A3E31] bg-white/80 border border-[#DFCFAF] rounded px-2.5 py-1.5">
+                                <strong>የተማሪ ማስታወሻ፡</strong> {sub.studentNote}
+                              </p>
+                            )}
+
+                            {hasDuplicateConflict && (
+                              <div className="bg-[#FDF2F2] border border-[#8B1E1E]/40 text-[#8B1E1E] rounded px-3 py-2 text-xs font-semibold flex items-start gap-2">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {alreadyApprovedElsewhere
+                                    ? `ይህ Transaction ID (${sub.txKey}) አስቀድሞ በ${alreadyApprovedElsewhere.studentName} ስም ጸድቆ ደረሰኝ ተቆርጧል፤ ስለዚህ በድጋሚ ሊጸድቅ አይችልም!`
+                                    : `ማስጠንቀቂያ፡ ተመሳሳይ Transaction ID (${sub.txKey}) በሌላ ተማሪ (${otherMatching
+                                        .map((m) => m.studentName)
+                                        .join('፣ ')}) ላይም ተገኝቷል።`}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {sub.status === 'pending' ? (
+                          <div className="lg:w-80 space-y-2.5 shrink-0">
+                            <input
+                              type="text"
+                              value={noteDraft}
+                              onChange={(e) =>
+                                setReviewerNotes((prev) => ({
+                                  ...prev,
+                                  [sub.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="ማስታወሻ / ውድቅ ከሆነ ምክንያት ይጻፉ..."
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-[#D4C29E] rounded-md"
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy || Boolean(alreadyApprovedElsewhere)}
+                                onClick={async () => {
+                                  setVerifyingId(sub.id);
+                                  try {
+                                    const res = await approvePaymentSubmission({
+                                      submission: sub,
+                                      reviewerUid: user.uid,
+                                      reviewerName:
+                                        user.displayName || user.email || 'የንብረትና ሂሳብ ክፍል',
+                                      reviewerNote: noteDraft.trim(),
+                                      staffEmails: [
+                                        user.email || '',
+                                        BOOTSTRAPPED_ADMIN_EMAIL,
+                                      ].filter(Boolean),
+                                      existingContributionsCount: contributions.length,
+                                    });
+                                    onNotice?.(
+                                      `የ${sub.studentName} ክፍያ (${sub.amountEtb.toLocaleString()} ብር · TX: ${sub.transactionId}) ተረጋግጦ ጸድቋል። ደረሰኝ ${res.receiptNumber} ተቆርጦ ለተማሪው መልእክት ተልኳል።`
+                                    );
+                                  } catch (err) {
+                                    onError?.(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'ክፍያውን ማጽደቅ አልተቻለም።'
+                                    );
+                                  } finally {
+                                    setVerifyingId(null);
+                                  }
+                                }}
+                                className="flex-1 px-3 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {isBusy ? 'በማጽደቅ ላይ...' : 'ገንዘቡ ገብቷል · አጽድቅ'}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  if (!noteDraft.trim()) {
+                                    onError?.(
+                                      'እባክዎ ውድቅ የተደረገበትን ምክንያት በማስታወሻው ሳጥን ውስጥ ይጻፉ (ለምሳሌ፡ ገንዘቡ አልገባም / Screenshot ግልጽ አይደለም)።'
+                                    );
+                                    return;
+                                  }
+                                  setVerifyingId(sub.id);
+                                  try {
+                                    await rejectPaymentSubmission({
+                                      submission: sub,
+                                      reviewerUid: user.uid,
+                                      reviewerName:
+                                        user.displayName || user.email || 'የንብረትና ሂሳብ ክፍል',
+                                      reviewerNote: noteDraft.trim(),
+                                      staffEmails: [
+                                        user.email || '',
+                                        BOOTSTRAPPED_ADMIN_EMAIL,
+                                      ].filter(Boolean),
+                                    });
+                                    onNotice?.(
+                                      `የ${sub.studentName} ክፍያ (TX: ${sub.transactionId}) ውድቅ ተደርጎ ለተማሪው ማሳወቂያ ተልኳል።`
+                                    );
+                                  } catch (err) {
+                                    onError?.(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'ክፍያውን ውድቅ ማድረግ አልተቻለም።'
+                                    );
+                                  } finally {
+                                    setVerifyingId(null);
+                                  }
+                                }}
+                                className="px-3 py-2 text-xs font-semibold bg-[#8B1E1E] text-white rounded-md hover:bg-[#721717] disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>ውድቅ አድርግ</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="lg:w-64 text-xs text-[#4A3E31] bg-white/80 border border-[#DFCFAF] rounded-md p-3 space-y-1 shrink-0">
+                            <p className="font-semibold text-[#1F1915]">
+                              ገምጋሚ፡ {sub.reviewedByName || 'የፋይናንስ ክፍል'}
+                            </p>
+                            {sub.reviewerNote && (
+                              <p className="text-[11px]">ማስታወሻ፡ {sub.reviewerNote}</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1191,6 +1622,45 @@ export function AdminContributionsSection({
           staffName={user.displayName || 'የንብረት ክፍል'}
           staffEmails={[user.email || BOOTSTRAPPED_ADMIN_EMAIL]}
         />
+      )}
+
+      {/* Screenshot Preview Modal */}
+      {previewSubmission && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-[#FFFDF7] border border-[#C9973E] rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-[#0B53A6]">
+                  {previewSubmission.studentName} · {previewSubmission.monthLabelAm}
+                </h4>
+                <p className="text-xs font-mono text-[#5C4E3D]">
+                  TX: {previewSubmission.transactionId} ·{' '}
+                  {previewSubmission.amountEtb.toLocaleString()} ብር ·{' '}
+                  {CHANNEL_LABELS[previewSubmission.paymentChannel]}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewSubmission(null)}
+                className="p-1.5 rounded-md border border-[#D4C29E] text-[#3D3329] hover:bg-[#FBF4E2] cursor-pointer"
+                aria-label="ዝጋ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-[#FBF4E2]/60 border border-[#DFCFAF] rounded-lg p-2 flex items-center justify-center max-h-[70vh] overflow-auto">
+              <img
+                src={previewSubmission.screenshotDataUrl}
+                alt={`Screenshot for ${previewSubmission.transactionId}`}
+                className="max-h-[65vh] w-auto object-contain rounded"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

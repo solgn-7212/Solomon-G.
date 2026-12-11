@@ -19,6 +19,7 @@ interface ServiceRosterSectionProps {
   authorId?: string;
   authorName?: string;
   studentClassLevel?: ClassLevelKey;
+  allowedClasses?: ClassLevelKey[];
   compact?: boolean;
 }
 
@@ -51,11 +52,21 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
   authorId = '',
   authorName = 'አስተዳዳሪ',
   studentClassLevel,
+  allowedClasses,
   compact = false,
 }) => {
+  const isClassRestricted = Boolean(allowedClasses && allowedClasses.length > 0);
+  const visibleClasses: ClassLevelKey[] = useMemo(
+    () =>
+      allowedClasses && allowedClasses.length > 0
+        ? CLASS_LEVEL_KEYS.filter((c) => allowedClasses.includes(c))
+        : CLASS_LEVEL_KEYS,
+    [allowedClasses]
+  );
+
   const [roleFilter, setRoleFilter] = useState<'all' | ServiceDutyRole>('all');
   const [classFilter, setClassFilter] = useState<'all' | ClassLevelKey>(
-    studentClassLevel || 'all'
+    studentClassLevel || (visibleClasses.length === 1 ? visibleClasses[0] : 'all')
   );
   const [showPast, setShowPast] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -65,7 +76,9 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dutyDate, setDutyDate] = useState<string>(() => getNextSundayIso());
   const [dayType, setDayType] = useState<TimetableDayType>('sunday');
-  const [classLevel, setClassLevel] = useState<ClassLevelKey | 'all'>('all');
+  const [classLevel, setClassLevel] = useState<ClassLevelKey | 'all'>(
+    isClassRestricted ? visibleClasses[0] || 'kedamay' : 'all'
+  );
   const [dutyRole, setDutyRole] = useState<ServiceDutyRole>('mezmur_choir');
   const [dutyTitle, setDutyTitle] = useState('');
   const [assignedNames, setAssignedNames] = useState('');
@@ -78,8 +91,12 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
 
   const filteredRosters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const allowedSet = isClassRestricted ? new Set(visibleClasses) : null;
     return [...rosters]
       .filter((r) => {
+        if (allowedSet) {
+          if (r.classLevel === 'all' || !allowedSet.has(r.classLevel)) return false;
+        }
         if (!showPast && r.dutyDate < todayIso) return false;
         if (roleFilter !== 'all' && r.dutyRole !== roleFilter) return false;
         if (classFilter !== 'all' && r.classLevel !== 'all' && r.classLevel !== classFilter) {
@@ -92,13 +109,13 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
         return true;
       })
       .sort((a, b) => a.dutyDate.localeCompare(b.dutyDate));
-  }, [rosters, showPast, todayIso, roleFilter, classFilter, searchQuery]);
+  }, [rosters, isClassRestricted, visibleClasses, showPast, todayIso, roleFilter, classFilter, searchQuery]);
 
   const resetForm = () => {
     setEditingId(null);
     setDutyDate(getNextSundayIso());
     setDayType('sunday');
-    setClassLevel('all');
+    setClassLevel(isClassRestricted ? visibleClasses[0] || 'kedamay' : 'all');
     setDutyRole('mezmur_choir');
     setDutyTitle('');
     setAssignedNames('');
@@ -261,8 +278,8 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
                 onChange={(e) => setClassLevel(e.target.value as ClassLevelKey | 'all')}
                 className="w-full px-3 py-2 rounded-lg border border-[#DFCFAF] bg-white text-xs"
               >
-                <option value="all">ሁሉም ክፍሎች (ጠቅላላ)</option>
-                {CLASS_LEVEL_KEYS.map((cls) => (
+                {!isClassRestricted && <option value="all">ሁሉም ክፍሎች (ጠቅላላ)</option>}
+                {visibleClasses.map((cls) => (
                   <option key={cls} value={cls}>
                     {CLASS_LEVEL_LABELS[cls]}
                   </option>
@@ -387,8 +404,10 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
             onChange={(e) => setClassFilter(e.target.value as 'all' | ClassLevelKey)}
             className="px-3 py-1.5 rounded-lg border border-[#DFCFAF] bg-[#FAF7F0] text-xs font-bold text-[#143A6B]"
           >
-            <option value="all">ሁሉም ክፍሎች</option>
-            {CLASS_LEVEL_KEYS.map((cls) => (
+            {(!isClassRestricted || visibleClasses.length > 1) && (
+              <option value="all">ሁሉም ክፍሎች</option>
+            )}
+            {visibleClasses.map((cls) => (
               <option key={cls} value={cls}>
                 {CLASS_LEVEL_LABELS[cls]}
               </option>

@@ -18,20 +18,26 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
 import {
   ACADEMIC_YEARS,
+  AnnualSubjectDef,
   CLASS_LEVEL_LABELS,
   computeAnnualSummary,
+  computeComponentTotalScore,
   createEmptySubjectScores,
+  DEFAULT_MARK_SCHEME_PRESETS,
   getGradeStatusLabel,
   getSubjectLabel,
+  getSubjectMarkScheme,
   getSubjectsForClass,
   getSubjectShortLabel,
   normalizeClassLevel,
   useClassCurricula,
+  useSubjectMarkSchemes,
 } from '../data/educationCurriculum';
 import {
   createExam,
@@ -39,6 +45,7 @@ import {
   deleteExam,
   deleteExamSubmission,
   deleteStudentResult,
+  saveSubjectMarkScheme,
   searchStudentDirectoryServer,
   subscribeExamsForStaff,
   subscribeStudentResultsForStaff,
@@ -57,10 +64,12 @@ import {
   ExamStatus,
   ExamSubmission,
   ExamSubmissionStatus,
+  MarkSchemeComponent,
   MemberRegistration,
   StudentAccount,
   StudentAnnualResult,
   StudentDirectoryEntry,
+  SubjectComponentScoresMap,
   SubjectScoresMap,
 } from '../types';
 
@@ -71,6 +80,8 @@ interface EducationExamManagerProps {
   studentAccounts?: StudentAccount[];
   studentDirectory?: StudentDirectoryEntry[];
   initialSubTab?: ManagerSubTab;
+  allowedClasses?: ClassLevelKey[];
+  allowedSubjects?: AnnualSubjectKey[];
 }
 
 type ManagerSubTab = 'builder' | 'submissions' | 'gradebook';
@@ -135,6 +146,8 @@ export function EducationExamManager({
   studentAccounts = [],
   studentDirectory = [],
   initialSubTab = 'builder',
+  allowedClasses,
+  allowedSubjects,
 }: EducationExamManagerProps) {
   const [subTab, setSubTab] = useState<ManagerSubTab>(initialSubTab);
 
@@ -205,8 +218,19 @@ export function EducationExamManager({
   const [resStudentName, setResStudentName] = useState('');
   const [resBaptismalName, setResBaptismalName] = useState('');
   const [resScores, setResScores] = useState<SubjectScoresMap>(createEmptySubjectScores('kedamay'));
+  const [resComponentScores, setResComponentScores] = useState<SubjectComponentScoresMap>({});
   const [resRemarks, setResRemarks] = useState('');
   const [resSharedEmails, setResSharedEmails] = useState('');
+
+  // Teacher /100 Mark Scheme Customizer State
+  const [schemePanelOpen, setSchemePanelOpen] = useState(false);
+  const [schemeClassLevel, setSchemeClassLevel] = useState<ClassLevelKey>('kedamay');
+  const [schemeSubjectKey, setSchemeSubjectKey] = useState<AnnualSubjectKey>('doctrine');
+  const [schemeItems, setSchemeItems] = useState<MarkSchemeComponent[]>(() =>
+    DEFAULT_MARK_SCHEME_PRESETS[0].items.map((item) => ({ ...item }))
+  );
+  const [schemeApplyAllSubjects, setSchemeApplyAllSubjects] = useState(false);
+  const [savingScheme, setSavingScheme] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -435,10 +459,14 @@ export function EducationExamManager({
       });
     }
 
-    return [...Array.from(byUid.values()), ...extraGoogle].sort((a, b) =>
+    const combined = [...Array.from(byUid.values()), ...extraGoogle].sort((a, b) =>
       a.fullName.localeCompare(b.fullName)
     );
-  }, [studentDirectory, serverPickerStudents, studentAccounts, registrations]);
+    if (allowedClasses && allowedClasses.length > 0) {
+      return combined.filter((st) => allowedClasses.includes(st.ageGroup));
+    }
+    return combined;
+  }, [studentDirectory, serverPickerStudents, studentAccounts, registrations, allowedClasses]);
 
   const searchableStudents = useMemo(() => {
     const q = resStudentSearch.trim().toLowerCase();
@@ -457,18 +485,74 @@ export function EducationExamManager({
   }, [approvedStudents, resStudentSearch]);
 
   const curricula = useClassCurricula();
+  const markSchemes = useSubjectMarkSchemes();
+
+  const visibleCurricula = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return curricula;
+    return curricula.filter((c) => allowedClasses.includes(c.key));
+  }, [curricula, allowedClasses]);
+
+  const isClassRestricted = Boolean(
+    allowedClasses && allowedClasses.length > 0 && allowedClasses.length < curricula.length
+  );
+
+  useEffect(() => {
+    if (visibleCurricula.length === 0) return;
+    const allowedSet = new Set(visibleCurricula.map((c) => c.key));
+    if (visibleCurricula.length === 1 && selectedClass !== visibleCurricula[0].key) {
+      setSelectedClass(visibleCurricula[0].key);
+    } else if (selectedClass !== 'all' && !allowedSet.has(selectedClass)) {
+      setSelectedClass(visibleCurricula[0].key);
+    }
+    if (!allowedSet.has(resClassLevel)) {
+      setResClassLevel(visibleCurricula[0].key);
+    }
+    if (!allowedSet.has(schemeClassLevel)) {
+      setSchemeClassLevel(visibleCurricula[0].key);
+    }
+    if (
+      exClassLevel !== 'all' &&
+      !allowedSet.has(normalizeClassLevel(exClassLevel))
+    ) {
+      setExClassLevel(visibleCurricula[0].key);
+    }
+  }, [visibleCurricula, selectedClass, resClassLevel, schemeClassLevel, exClassLevel]);
+
+  const filterSubjectsForTeacher = React.useCallback(
+    (subjects: AnnualSubjectDef[]): AnnualSubjectDef[] => {
+      const assignedSet = new Set(allowedSubjects || []);
+      const hasSubjectList = Boolean(allowedSubjects && allowedSubjects.length > 0);
+      if (!hasSubjectList && !isClassRestricted) return subjects;
+      const matched = subjects.filter(
+        (s) =>
+          (hasSubjectList && assignedSet.has(s.key)) ||
+          Boolean(s.teacherUid && s.teacherUid === user.uid)
+      );
+      return matched.length > 0 ? matched : subjects;
+    },
+    [allowedSubjects, isClassRestricted, user.uid]
+  );
 
   const activeCurriculum = useMemo(
     () =>
       selectedClass === 'all'
         ? null
-        : curricula.find((c) => c.key === selectedClass) || null,
-    [curricula, selectedClass]
+        : visibleCurricula.find((c) => c.key === selectedClass) || null,
+    [visibleCurricula, selectedClass]
   );
 
   // Filtered Exams
   const filteredExams = useMemo(() => {
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
     return exams.filter((ex) => {
+      if (allowedSet) {
+        if (ex.classLevel === 'all') {
+          if (isClassRestricted && ex.authorId !== user.uid) return false;
+        } else if (!allowedSet.has(normalizeClassLevel(ex.classLevel))) {
+          return false;
+        }
+      }
       if (filterYear !== 'all' && ex.academicYear !== filterYear) return false;
       if (
         selectedClass !== 'all' &&
@@ -480,12 +564,22 @@ export function EducationExamManager({
       if (filterSubject !== 'all' && ex.subject !== filterSubject) return false;
       return true;
     });
-  }, [exams, filterYear, selectedClass, filterSubject]);
+  }, [exams, allowedClasses, isClassRestricted, user.uid, filterYear, selectedClass, filterSubject]);
 
   // Filtered Submissions
   const filteredSubmissions = useMemo(() => {
     const q = subSearch.trim().toLowerCase();
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
+    const allowedExamIds = new Set(filteredExams.map((e) => e.id));
     return submissions.filter((s) => {
+      if (allowedSet) {
+        if (s.classLevel === 'all') {
+          if (isClassRestricted && !allowedExamIds.has(s.examId)) return false;
+        } else if (!allowedSet.has(normalizeClassLevel(s.classLevel))) {
+          return false;
+        }
+      }
       if (subExamFilter !== 'all' && s.examId !== subExamFilter) return false;
       if (
         selectedClass !== 'all' &&
@@ -502,7 +596,7 @@ export function EducationExamManager({
         getSubjectLabel(s.subject).toLowerCase().includes(q)
       );
     });
-  }, [submissions, subExamFilter, selectedClass, subSearch]);
+  }, [submissions, allowedClasses, isClassRestricted, filteredExams, subExamFilter, selectedClass, subSearch]);
 
   const subTotalPages = Math.max(1, Math.ceil(filteredSubmissions.length / PAGE_SIZE));
   const pagedSubmissions = useMemo(() => {
@@ -514,7 +608,12 @@ export function EducationExamManager({
   // Filtered Annual Results
   const filteredResults = useMemo(() => {
     const q = gradeSearch.trim().toLowerCase();
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
     return results.filter((r) => {
+      if (allowedSet && !allowedSet.has(normalizeClassLevel(r.classLevel))) {
+        return false;
+      }
       if (gradeYearFilter !== 'all' && r.academicYear !== gradeYearFilter) return false;
       if (
         selectedClass !== 'all' &&
@@ -529,7 +628,7 @@ export function EducationExamManager({
         r.studentEmail.toLowerCase().includes(q)
       );
     });
-  }, [results, gradeYearFilter, selectedClass, gradeSearch]);
+  }, [results, allowedClasses, gradeYearFilter, selectedClass, gradeSearch]);
 
   const avgFilteredScore = useMemo(() => {
     if (filteredResults.length === 0) return 0;
@@ -545,14 +644,17 @@ export function EducationExamManager({
   const examFormSubjects = useMemo(
     () => {
       void curricula;
-      return getSubjectsForClass(exClassLevel);
+      return filterSubjectsForTeacher(getSubjectsForClass(exClassLevel));
     },
-    [curricula, exClassLevel]
+    [curricula, exClassLevel, filterSubjectsForTeacher]
   );
 
   const resultFormSubjects = useMemo(
-    () => curricula.find((c) => c.key === resClassLevel)?.subjects || [],
-    [curricula, resClassLevel]
+    () =>
+      filterSubjectsForTeacher(
+        visibleCurricula.find((c) => c.key === resClassLevel)?.subjects || []
+      ),
+    [visibleCurricula, resClassLevel, filterSubjectsForTeacher]
   );
 
   const liveResultSummary = useMemo(
@@ -562,6 +664,146 @@ export function EducationExamManager({
     },
     [curricula, resScores, resClassLevel]
   );
+
+  const hasAnyResScheme = useMemo(
+    () =>
+      resultFormSubjects.some((subj) => {
+        const sc = getSubjectMarkScheme(resClassLevel, subj.key, markSchemes);
+        return Boolean(sc && sc.items.length > 0);
+      }),
+    [resultFormSubjects, resClassLevel, markSchemes]
+  );
+
+  const schemeSubjects = useMemo(
+    () =>
+      filterSubjectsForTeacher(
+        visibleCurricula.find((c) => c.key === schemeClassLevel)?.subjects || []
+      ),
+    [visibleCurricula, schemeClassLevel, filterSubjectsForTeacher]
+  );
+
+  const schemeTotalPoints = useMemo(
+    () =>
+      Math.round(
+        schemeItems.reduce((acc, item) => acc + (Number(item.maxPoints) || 0), 0) * 10
+      ) / 10,
+    [schemeItems]
+  );
+
+  const loadSchemeIntoEditor = (cls: ClassLevelKey, subjKey: AnnualSubjectKey) => {
+    const existing = getSubjectMarkScheme(cls, subjKey, markSchemes);
+    if (existing && existing.items.length > 0) {
+      setSchemeItems(existing.items.map((item) => ({ ...item })));
+    } else {
+      setSchemeItems(DEFAULT_MARK_SCHEME_PRESETS[0].items.map((item) => ({ ...item })));
+    }
+  };
+
+  const openSchemeEditor = (cls?: ClassLevelKey, subjKey?: AnnualSubjectKey) => {
+    clearFeedback();
+    const targetClass: ClassLevelKey =
+      cls && visibleCurricula.some((c) => c.key === cls)
+        ? cls
+        : resultFormOpen && visibleCurricula.some((c) => c.key === resClassLevel)
+        ? resClassLevel
+        : selectedClass !== 'all' && visibleCurricula.some((c) => c.key === selectedClass)
+        ? selectedClass
+        : visibleCurricula[0]?.key || 'kedamay';
+    const rawTargetSubjects =
+      visibleCurricula.find((c) => c.key === targetClass)?.subjects || [];
+    const targetClassSubjects = filterSubjectsForTeacher(rawTargetSubjects);
+    const targetSubj: AnnualSubjectKey =
+      subjKey || targetClassSubjects[0]?.key || 'doctrine';
+    setSchemeClassLevel(targetClass);
+    setSchemeSubjectKey(targetSubj);
+    loadSchemeIntoEditor(targetClass, targetSubj);
+    setSchemeApplyAllSubjects(false);
+    setSchemePanelOpen(true);
+  };
+
+  const handleCompleteSchemeTo100 = () => {
+    const diff = Math.round((100 - schemeTotalPoints) * 10) / 10;
+    if (Math.abs(diff) < 0.01) return;
+
+    if (diff > 0) {
+      const hasBlankOrEmptyLast =
+        schemeItems.length > 0 &&
+        schemeItems[schemeItems.length - 1].maxPoints + diff <= 100;
+      if (schemeItems.length < 10 && diff <= 50) {
+        setSchemeItems((prev) => [
+          ...prev,
+          {
+            id: `comp_${Date.now()}_${prev.length + 1}`,
+            labelAm: 'ተጨማሪ ምዘና / የቃል ጥያቄ',
+            maxPoints: diff,
+          },
+        ]);
+      } else if (hasBlankOrEmptyLast) {
+        setSchemeItems((prev) =>
+          prev.map((it, idx) =>
+            idx === prev.length - 1
+              ? { ...it, maxPoints: Math.round((it.maxPoints + diff) * 10) / 10 }
+              : it
+          )
+        );
+      }
+      return;
+    }
+
+    // diff < 0: excess points above 100 — trim starting from last item backward without dropping below 1
+    let excess = Math.abs(diff);
+    setSchemeItems((prev) => {
+      const next = prev.map((it) => ({ ...it }));
+      for (let i = next.length - 1; i >= 0 && excess > 0; i -= 1) {
+        const reducible = Math.max(0, Math.round((next[i].maxPoints - 1) * 10) / 10);
+        const cut = Math.min(reducible, excess);
+        if (cut > 0) {
+          next[i].maxPoints = Math.round((next[i].maxPoints - cut) * 10) / 10;
+          excess = Math.round((excess - cut) * 10) / 10;
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleSaveMarkScheme = async () => {
+    clearFeedback();
+    if (Math.abs(schemeTotalPoints - 100) > 0.01) {
+      setActionError(
+        `የምዘና ክፍሎቹ ድምር ልክ 100 መሆን አለበት (አሁን ${schemeTotalPoints}/100 ነው)። «ቀሪውን ከ100 ሙላ» የሚለውን ይጠቀሙ።`
+      );
+      return;
+    }
+    setSavingScheme(true);
+    try {
+      const actorName = user.displayName || user.email || 'መምህር';
+      const targetSubjects =
+        schemeApplyAllSubjects && schemeSubjects.length > 0
+          ? schemeSubjects.map((s) => s.key)
+          : [schemeSubjectKey];
+      for (const subjKey of targetSubjects) {
+        await saveSubjectMarkScheme(
+          schemeClassLevel,
+          subjKey,
+          schemeItems,
+          user.uid,
+          actorName
+        );
+      }
+      setActionNotice(
+        schemeApplyAllSubjects && targetSubjects.length > 1
+          ? `ለ${CLASS_LEVEL_LABELS[schemeClassLevel]} ሁሉም (${targetSubjects.length}) ትምህርቶች የ100% የውጤት ክፍፍል ተቀምጧል።`
+          : `ለ${CLASS_LEVEL_LABELS[schemeClassLevel]} — ${getSubjectLabel(schemeSubjectKey)} የ100% የውጤት ክፍፍል ተቀምጧል።`
+      );
+      setSchemePanelOpen(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'የውጤት ክፍፍሉን ማስቀመጥ አልተቻለም።'
+      );
+    } finally {
+      setSavingScheme(false);
+    }
+  };
 
   const handleClassSelect = (nextCls: 'all' | ClassLevelKey) => {
     setSelectedClass(nextCls);
@@ -795,6 +1037,7 @@ export function EducationExamManager({
     setResStudentName('');
     setResBaptismalName('');
     setResScores(createEmptySubjectScores(initialClass));
+    setResComponentScores({});
     setResRemarks('');
     setResSharedEmails('');
     setResultFormOpen(true);
@@ -811,6 +1054,15 @@ export function EducationExamManager({
     setResStudentName(res.studentName);
     setResBaptismalName(res.baptismalName || '');
     setResScores({ ...res.scores });
+    const clonedComponents: SubjectComponentScoresMap = {};
+    if (res.componentScores) {
+      for (const [k, v] of Object.entries(res.componentScores)) {
+        if (v && typeof v === 'object') {
+          clonedComponents[k as AnnualSubjectKey] = { ...v };
+        }
+      }
+    }
+    setResComponentScores(clonedComponents);
     setResRemarks(res.remarks || '');
     const extras = (res.staffEmails || []).filter(
       (em) =>
@@ -832,6 +1084,7 @@ export function EducationExamManager({
     setResClassLevel(normalized);
     if (!editingResultId) {
       setResScores(createEmptySubjectScores(normalized));
+      setResComponentScores({});
     }
   };
 
@@ -848,6 +1101,7 @@ export function EducationExamManager({
         baptismalName: resBaptismalName,
         classLevel: resClassLevel,
         scores: resScores,
+        componentScores: resComponentScores,
         remarks: resRemarks,
         staffEmails: buildStaffEmails(resSharedEmails),
       };
@@ -960,8 +1214,12 @@ export function EducationExamManager({
             onChange={(e) => handleClassSelect(e.target.value as 'all' | ClassLevelKey)}
             className="px-3 py-2 text-xs sm:text-sm font-medium bg-[#FFFDF7] border border-[#D4C29E] text-[#1F1915] rounded-md"
           >
-            <option value="all">ሁሉም ክፍሎች</option>
-            {curricula.map((cls) => (
+            {visibleCurricula.length > 1 && (
+              <option value="all">
+                {isClassRestricted ? 'የተመደብኩባቸው ክፍሎች ሁሉ' : 'ሁሉም ክፍሎች'}
+              </option>
+            )}
+            {visibleCurricula.map((cls) => (
               <option key={cls.key} value={cls.key}>
                 {cls.labelAm}
               </option>
@@ -1099,11 +1357,14 @@ export function EducationExamManager({
                     }}
                     className="w-full px-3 py-2 text-sm border border-[#D4C29E] rounded-md bg-[#FFFDF7] text-[#1F1915]"
                   >
-                    <option value="kedamay">{CLASS_LEVEL_LABELS.kedamay}</option>
-                    <option value="kaelay">{CLASS_LEVEL_LABELS.kaelay}</option>
-                    <option value="salsay">{CLASS_LEVEL_LABELS.salsay}</option>
-                    <option value="rabay">{CLASS_LEVEL_LABELS.rabay}</option>
-                    <option value="all">{CLASS_LEVEL_LABELS.all}</option>
+                    {visibleCurricula.map((cls) => (
+                      <option key={cls.key} value={cls.key}>
+                        {cls.labelAm}
+                      </option>
+                    ))}
+                    {!isClassRestricted && (
+                      <option value="all">{CLASS_LEVEL_LABELS.all}</option>
+                    )}
                   </select>
                 </div>
 
@@ -1840,14 +2101,259 @@ export function EducationExamManager({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={openNewResult}
-                className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Award className="w-4 h-4" />
-                <span>አዲስ ውጤት መዝግብ</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    schemePanelOpen ? setSchemePanelOpen(false) : openSchemeEditor()
+                  }
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#8B1E1E] rounded-md hover:bg-[#F3E7C9] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                  <span>የውጤት ክፍፍል (/100%)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openNewResult}
+                  className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>አዲስ ውጤት መዝግብ</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Teacher /100 Assessment Weight Customizer */}
+          {schemePanelOpen && (
+            <div className="bg-[#FFFDF7] border-2 border-[#0B53A6]/35 rounded-lg p-5 space-y-4 print:hidden">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#DFCFAF]">
+                <div>
+                  <h3 className="text-base font-bold text-[#0B53A6] inline-flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4" />
+                    <span>የመምህር የውጤት ክፍፍል ማስተካከያ (ከ100%)</span>
+                  </h3>
+                  <p className="text-xs text-[#4A3E31] mt-1">
+                    መምህሩ እንደሚመቸው (ለምሳሌ፡ 40% ማጠቃለያ + 20% ወርሐዊ + 25% የቃል/ቤት ሥራ + 10% ክዊዝ + 5% ተገኝነት) በራሱ ከ100 አስተካክሎ ማስቀመጥ ይችላል።
+                  </p>
+                </div>
+                <div
+                  className={`px-3 py-1.5 rounded border text-xs font-mono tabular-nums font-bold ${
+                    Math.abs(schemeTotalPoints - 100) < 0.01
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-[#FDF2F2] border-[#8B1E1E]/35 text-[#8B1E1E]'
+                  }`}
+                >
+                  ድምር: {schemeTotalPoints} / 100
+                  {Math.abs(schemeTotalPoints - 100) >= 0.01 && (
+                    <span className="ml-1.5">
+                      ({schemeTotalPoints < 100
+                        ? `ቀሪ ${Math.round((100 - schemeTotalPoints) * 10) / 10}`
+                        : `ትርፍ ${Math.round((schemeTotalPoints - 100) * 10) / 10}`}
+                      )
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                    የትምህርት ክፍል
+                  </label>
+                  <select
+                    value={schemeClassLevel}
+                    onChange={(e) => {
+                      const nextCls = e.target.value as ClassLevelKey;
+                      setSchemeClassLevel(nextCls);
+                      const rawNextSubjects =
+                        visibleCurricula.find((c) => c.key === nextCls)?.subjects || [];
+                      const nextSubjects = filterSubjectsForTeacher(rawNextSubjects);
+                      const nextSubj = nextSubjects[0]?.key || 'doctrine';
+                      setSchemeSubjectKey(nextSubj);
+                      loadSchemeIntoEditor(nextCls, nextSubj);
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                  >
+                    {visibleCurricula.map((cls) => (
+                      <option key={cls.key} value={cls.key}>
+                        {cls.labelAm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                    የትምህርት ዓይነት
+                  </label>
+                  <select
+                    value={schemeSubjectKey}
+                    onChange={(e) => {
+                      const nextSubj = e.target.value as AnnualSubjectKey;
+                      setSchemeSubjectKey(nextSubj);
+                      loadSchemeIntoEditor(schemeClassLevel, nextSubj);
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                  >
+                    {schemeSubjects.length > 0 ? (
+                      schemeSubjects.map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.labelAm}
+                        </option>
+                      ))
+                    ) : (
+                      <option value={schemeSubjectKey}>
+                        {getSubjectLabel(schemeSubjectKey)}
+                      </option>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {/* 1-click 100% Presets */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-[#5C4E3D]">
+                  ፈጣን ዝግጁ አማራጮች (ከ100% የተሟሉ)፦
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {DEFAULT_MARK_SCHEME_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        setSchemeItems(preset.items.map((it) => ({ ...it })))
+                      }
+                      className="px-2.5 py-1.5 text-[11px] font-medium bg-[#FBF4E2] border border-[#D4C29E] text-[#1F1915] hover:bg-[#F3E7C9] rounded cursor-pointer text-left"
+                    >
+                      {preset.labelAm}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Editable Component Rows */}
+              <div className="space-y-2">
+                {schemeItems.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="grid grid-cols-12 gap-2 items-center bg-[#FBF4E2]/55 border border-[#DFCFAF] rounded-md p-2.5"
+                  >
+                    <div className="col-span-7 sm:col-span-8">
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={item.labelAm}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSchemeItems((prev) =>
+                            prev.map((p, i) => (i === idx ? { ...p, labelAm: val } : p))
+                          );
+                        }}
+                        placeholder={`የምዘና ክፍል ${idx + 1} (ለምሳሌ፡ ማጠቃለያ ፈተና)`}
+                        className="w-full px-2.5 py-1.5 text-xs sm:text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-3 flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={item.maxPoints}
+                        onChange={(e) => {
+                          const num = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                          setSchemeItems((prev) =>
+                            prev.map((p, i) => (i === idx ? { ...p, maxPoints: num } : p))
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 text-xs sm:text-sm font-mono font-bold tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
+                      />
+                      <span className="text-xs font-mono text-[#5C4E3D] shrink-0">%</span>
+                    </div>
+                    <div className="col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        disabled={schemeItems.length <= 1}
+                        onClick={() =>
+                          setSchemeItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-1.5 text-[#8B1E1E] hover:bg-red-100/60 rounded disabled:opacity-35 cursor-pointer"
+                        title="ክፍሉን አጥፋ"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={schemeItems.length >= 10}
+                    onClick={() => {
+                      const remaining = Math.max(
+                        1,
+                        Math.round((100 - schemeTotalPoints) * 10) / 10
+                      );
+                      setSchemeItems((prev) => [
+                        ...prev,
+                        {
+                          id: `comp_${Date.now()}_${prev.length + 1}`,
+                          labelAm: 'አዲስ የምዘና ክፍል',
+                          maxPoints: remaining <= 100 ? remaining : 10,
+                        },
+                      ]);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold bg-[#FFFDF7] border border-[#D4C29E] text-[#0B53A6] hover:bg-[#F3E7C9] rounded inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>ክፍል ጨምር</span>
+                  </button>
+                  {Math.abs(schemeTotalPoints - 100) >= 0.01 && (
+                    <button
+                      type="button"
+                      onClick={handleCompleteSchemeTo100}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#FDF1D6] border border-[#8B1E1E]/35 text-[#8B1E1E] hover:bg-[#F9E3B4] rounded cursor-pointer"
+                    >
+                      ቀሪውን በራሱ ከ100 ሙላ
+                    </button>
+                  )}
+                </div>
+
+                {schemeSubjects.length > 1 && (
+                  <label className="inline-flex items-center gap-2 text-xs text-[#3D3329] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={schemeApplyAllSubjects}
+                      onChange={(e) => setSchemeApplyAllSubjects(e.target.checked)}
+                      className="rounded border-[#D4C29E]"
+                    />
+                    <span>
+                      ለሁሉም የ{CLASS_LEVEL_LABELS[schemeClassLevel]} ትምህርቶች ይተግበር
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#DFCFAF]">
+                <button
+                  type="button"
+                  onClick={() => setSchemePanelOpen(false)}
+                  className="px-4 py-2 text-xs sm:text-sm bg-[#FBF4E2] border border-[#D4C29E] text-[#1F1915] rounded-md cursor-pointer"
+                >
+                  ዝጋ
+                </button>
+                <button
+                  type="button"
+                  disabled={savingScheme || Math.abs(schemeTotalPoints - 100) >= 0.01}
+                  onClick={handleSaveMarkScheme}
+                  className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-50 cursor-pointer"
+                >
+                  {savingScheme ? 'በማስቀመጥ ላይ...' : 'ክፍፍሉን አስቀምጥ (/100)'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -2025,7 +2531,7 @@ export function EducationExamManager({
                     }}
                     className="w-full px-3 py-2 text-sm border border-[#D4C29E] rounded-md bg-[#FFFDF7] text-[#1F1915]"
                   >
-                    {curricula.map((cls) => (
+                    {visibleCurricula.map((cls) => (
                       <option key={cls.key} value={cls.key}>
                         {cls.labelAm} ({cls.subjects.length} ትምህርቶች)
                       </option>
@@ -2050,11 +2556,21 @@ export function EducationExamManager({
                 </div>
               </div>
 
-              {/* Direct /100 Subject Score Inputs */}
+              {/* /100 Subject Score Inputs (auto-summing components when mark scheme is set) */}
               <div className="bg-[#FBF4E2]/65 border border-[#DFCFAF] rounded-md p-4 space-y-3">
-                <p className="text-xs font-bold text-[#8B1E1E]">
-                  2. የ{CLASS_LEVEL_LABELS[resClassLevel]} ትምህርቶች ውጤት (ከ100) *
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#8B1E1E]">
+                    2. የ{CLASS_LEVEL_LABELS[resClassLevel]} ትምህርቶች ውጤት (ከ100) *
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openSchemeEditor(resClassLevel)}
+                    className="text-xs font-semibold text-[#0B53A6] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>የውጤት ክፍፍል አስተካክል (/100%)</span>
+                  </button>
+                </div>
                 {resultFormSubjects.length === 0 ? (
                   <div className="bg-[#FFFDF7] border border-dashed border-[#D4C29E] rounded-md p-4 text-center">
                     <p className="text-xs font-semibold text-[#8B1E1E]">
@@ -2066,44 +2582,145 @@ export function EducationExamManager({
                   </div>
                 ) : (
                   <div
-                    className={`grid grid-cols-1 sm:grid-cols-2 ${
-                      resultFormSubjects.length >= 5
-                        ? 'lg:grid-cols-5'
+                    className={`grid grid-cols-1 ${
+                      hasAnyResScheme
+                        ? 'md:grid-cols-2 xl:grid-cols-3'
+                        : resultFormSubjects.length >= 5
+                        ? 'sm:grid-cols-2 lg:grid-cols-5'
                         : resultFormSubjects.length === 4
-                        ? 'lg:grid-cols-4'
+                        ? 'sm:grid-cols-2 lg:grid-cols-4'
                         : resultFormSubjects.length === 3
-                        ? 'lg:grid-cols-3'
-                        : 'lg:grid-cols-2'
+                        ? 'sm:grid-cols-2 lg:grid-cols-3'
+                        : 'sm:grid-cols-2 lg:grid-cols-2'
                     } gap-3`}
                   >
-                    {resultFormSubjects.map((subj) => (
-                      <div
-                        key={subj.key}
-                        className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3"
-                      >
-                        <label className="block text-xs font-semibold text-[#1F1915] mb-1.5">
-                          {subj.labelAm}
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step="0.5"
-                            required
-                            value={resScores[subj.key] ?? 0}
-                            onChange={(e) =>
-                              setResScores((prev) => ({
-                                ...prev,
-                                [subj.key]: Number(e.target.value),
-                              }))
-                            }
-                            className="w-full px-2.5 py-1.5 text-sm font-mono font-bold tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
-                          />
-                          <span className="text-xs font-mono text-[#5C4E3D] shrink-0">/100</span>
+                    {resultFormSubjects.map((subj) => {
+                      const scheme = getSubjectMarkScheme(
+                        resClassLevel,
+                        subj.key,
+                        markSchemes
+                      );
+                      const subjCompMap = resComponentScores[subj.key] || {};
+
+                      if (scheme && scheme.items.length > 0) {
+                        return (
+                          <div
+                            key={subj.key}
+                            className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2 pb-2 border-b border-[#DFCFAF]">
+                              <div>
+                                <div className="text-xs font-bold text-[#1F1915]">
+                                  {subj.labelAm}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openSchemeEditor(resClassLevel, subj.key)}
+                                  className="text-[11px] text-[#0B53A6] hover:underline mt-0.5 cursor-pointer"
+                                >
+                                  ክፍፍሉን አስተካክል
+                                </button>
+                              </div>
+                              <span className="font-mono text-sm font-bold tabular-nums text-[#0B53A6] shrink-0">
+                                {resScores[subj.key] ?? 0}
+                                <span className="text-[11px] font-normal text-[#5C4E3D]">
+                                  /100
+                                </span>
+                              </span>
+                            </div>
+
+                            <div className="space-y-2">
+                              {scheme.items.map((comp) => (
+                                <div
+                                  key={comp.id}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <label className="text-xs text-[#3D3329] leading-snug flex-1">
+                                    {comp.labelAm}
+                                  </label>
+                                  <div className="flex items-center gap-1 shrink-0 w-24">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={comp.maxPoints}
+                                      step="0.5"
+                                      value={subjCompMap[comp.id] ?? 0}
+                                      onChange={(e) => {
+                                        const raw = Number(e.target.value);
+                                        const clamped = Number.isFinite(raw)
+                                          ? Math.min(
+                                              comp.maxPoints,
+                                              Math.max(0, Math.round(raw * 10) / 10)
+                                            )
+                                          : 0;
+                                        const nextCompMap = {
+                                          ...subjCompMap,
+                                          [comp.id]: clamped,
+                                        };
+                                        const nextTotal = computeComponentTotalScore(
+                                          scheme.items,
+                                          nextCompMap
+                                        );
+                                        setResComponentScores((prev) => ({
+                                          ...prev,
+                                          [subj.key]: nextCompMap,
+                                        }));
+                                        setResScores((prev) => ({
+                                          ...prev,
+                                          [subj.key]: nextTotal,
+                                        }));
+                                      }}
+                                      className="w-full px-2 py-1 text-xs font-mono font-bold tabular-nums bg-[#FBF4E2]/60 border border-[#D4C29E] rounded text-[#1F1915] text-right"
+                                    />
+                                    <span className="text-[11px] font-mono text-[#7D6C57] whitespace-nowrap">
+                                      /{comp.maxPoints}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={subj.key}
+                          className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3 space-y-2"
+                        >
+                          <label className="block text-xs font-semibold text-[#1F1915]">
+                            {subj.labelAm}
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              required
+                              value={resScores[subj.key] ?? 0}
+                              onChange={(e) =>
+                                setResScores((prev) => ({
+                                  ...prev,
+                                  [subj.key]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 text-sm font-mono font-bold tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
+                            />
+                            <span className="text-xs font-mono text-[#5C4E3D] shrink-0">
+                              /100
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openSchemeEditor(resClassLevel, subj.key)}
+                            className="text-[11px] text-[#0B53A6] hover:underline cursor-pointer"
+                          >
+                            + በክፍፍል አዘጋጅ (/100)
+                          </button>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2175,7 +2792,7 @@ export function EducationExamManager({
             </div>
           ) : (
             <div className="space-y-5">
-              {curricula.map((cls) => {
+              {visibleCurricula.map((cls) => {
                 const classResults = filteredResults.filter(
                   (r) => normalizeClassLevel(r.classLevel) === cls.key
                 );

@@ -515,6 +515,7 @@
           "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
         },
         "scores": { "type": "object" },
+        "componentScores": { "type": "object" },
         "totalScore": { "type": "number" },
         "averageOutOf100": { "type": "number" },
         "remarks": { "type": "string", "maxLength": 500 },
@@ -911,7 +912,14 @@
         },
         "alertType": {
           "type": "string",
-          "enum": ["welcome", "upcoming_exam", "missing_attendance", "custom"]
+          "enum": [
+            "welcome",
+            "upcoming_exam",
+            "missing_attendance",
+            "payment_approved",
+            "payment_rejected",
+            "custom"
+          ]
         },
         "title": { "type": "string", "minLength": 2, "maxLength": 160 },
         "message": { "type": "string", "minLength": 4, "maxLength": 2000 },
@@ -2002,6 +2010,145 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SubjectMarkScheme": {
+      "title": "SubjectMarkScheme",
+      "description": "Teacher-customizable /100 grade breakdown components per class level and subject (items sum to 100).",
+      "type": "object",
+      "properties": {
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay"]
+        },
+        "subjectKey": { "type": "string" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "labelAm": { "type": "string" },
+              "maxPoints": { "type": "number" }
+            }
+          }
+        },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "classLevel",
+        "subjectKey",
+        "items",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentPaymentSubmission": {
+      "title": "StudentPaymentSubmission",
+      "description": "Student self-submitted bank/Telebirr monthly contribution proof (transaction ID + receipt screenshot) awaiting Finance Dept or Super Admin verification.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "monthLabelAm": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "amountEtb": { "type": "number" },
+        "paymentChannel": {
+          "type": "string",
+          "enum": ["telebirr", "cbe_bank", "cbe_birr", "abyssinia_bank", "other"]
+        },
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "txKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "screenshotDataUrl": { "type": "string", "minLength": 30, "maxLength": 160000 },
+        "studentNote": { "type": "string", "maxLength": 300 },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewerNote": { "type": "string", "maxLength": 400 },
+        "contributionId": { "type": "string", "maxLength": 128 },
+        "staffEmails": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 160 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "monthLabelAm",
+        "amountEtb",
+        "paymentChannel",
+        "transactionId",
+        "txKey",
+        "screenshotDataUrl",
+        "studentNote",
+        "studentUid",
+        "studentName",
+        "baptismalName",
+        "classLevel",
+        "status",
+        "reviewedByUid",
+        "reviewedByName",
+        "reviewerNote",
+        "contributionId",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentTransactionLock": {
+      "title": "PaymentTransactionLock",
+      "description": "Zero-PII uniqueness lock keyed by normalized Transaction ID (txKey) preventing duplicate use of the same bank/Telebirr transaction ID by multiple students.",
+      "type": "object",
+      "properties": {
+        "txKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "submissionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved"]
+        },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "txKey",
+        "submissionId",
+        "status",
+        "academicYear",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2160,6 +2307,18 @@
     "/classCurricula/{classLevel}": {
       "schema": { "$ref": "#/entities/ClassCurriculum" },
       "description": "Publicly readable class subject configurations defined by Super Admin and Education & Training Dept for each Sunday School class level."
+    },
+    "/subjectMarkSchemes/{schemeId}": {
+      "schema": { "$ref": "#/entities/SubjectMarkScheme" },
+      "description": "Publicly readable /100 assessment weight breakdowns customized by teachers and administrators per class level and subject."
+    },
+    "/paymentSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/StudentPaymentSubmission" },
+      "description": "Student-submitted monthly payment proofs (transaction ID + receipt screenshot) reviewed and approved/rejected by Finance Dept and Super Admin."
+    },
+    "/paymentTransactionLocks/{txKey}": {
+      "schema": { "$ref": "#/entities/PaymentTransactionLock" },
+      "description": "Zero-PII atomic uniqueness index keyed by normalized Transaction ID (txKey) blocking duplicate submissions and duplicate approvals."
     }
   }
 }

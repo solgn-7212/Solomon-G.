@@ -88,6 +88,7 @@ import {
   subscribeDeptRecords,
   subscribeDeptStudentNotifications,
   subscribeExamsForStaff,
+  subscribeFinancePaymentSubmissions,
   subscribePropertyItems,
   subscribePropertyLoans,
   subscribeSpiritualQuestionsForStaff,
@@ -144,6 +145,7 @@ import {
   StudentCertificate,
   StudentDirectoryEntry,
   StudentNotification,
+  StudentPaymentSubmission,
   Teaching,
   TeachingCategory,
   TeachingStatus,
@@ -248,6 +250,9 @@ export function DepartmentPortal({
   const [deptSpiritualQuestions, setDeptSpiritualQuestions] = useState<SpiritualQuestion[]>([]);
   const [deptExams, setDeptExams] = useState<Exam[]>([]);
   const [deptContributions, setDeptContributions] = useState<MemberContribution[]>([]);
+  const [deptPaymentSubmissions, setDeptPaymentSubmissions] = useState<StudentPaymentSubmission[]>(
+    []
+  );
   const [deptPropertyItems, setDeptPropertyItems] = useState<PropertyItem[]>([]);
   const [deptPropertyLoans, setDeptPropertyLoans] = useState<PropertyLoan[]>([]);
 
@@ -597,6 +602,7 @@ export function DepartmentPortal({
   useEffect(() => {
     if (authLoading || !canReadDeptData || !user?.email || dept !== 'finance_property') {
       setDeptContributions([]);
+      setDeptPaymentSubmissions([]);
       setDeptPropertyItems([]);
       setDeptPropertyLoans([]);
       return;
@@ -608,6 +614,10 @@ export function DepartmentPortal({
       setDeptContributions,
       () => setDeptContributions([])
     );
+    const unsubPaymentSubs = subscribeFinancePaymentSubmissions(
+      setDeptPaymentSubmissions,
+      () => setDeptPaymentSubmissions([])
+    );
     const unsubPropItems = subscribePropertyItems(
       setDeptPropertyItems,
       () => setDeptPropertyItems([])
@@ -618,6 +628,7 @@ export function DepartmentPortal({
     );
     return () => {
       unsubContrib();
+      unsubPaymentSubs();
       unsubPropItems();
       unsubPropLoans();
     };
@@ -2191,7 +2202,8 @@ export function DepartmentPortal({
                       activeTab === 'contributions' ? 'text-amber-200' : 'text-[#7D6C57]'
                     }`}
                   >
-                    {deptContributions.length}
+                    {deptContributions.length +
+                      deptPaymentSubmissions.filter((p) => p.status === 'pending').length}
                   </span>
                 </button>
               )}
@@ -5180,6 +5192,7 @@ export function DepartmentPortal({
             <AdminContributionsSection
               user={user}
               contributions={deptContributions}
+              paymentSubmissions={deptPaymentSubmissions}
               propertyItems={deptPropertyItems}
               propertyLoans={deptPropertyLoans}
               studentAccounts={[]}

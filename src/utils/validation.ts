@@ -30,10 +30,12 @@ import {
   ExamSubmissionStatus,
   ExpenseCategory,
   GalleryPhotoCategory,
+  MarkSchemeComponent,
   MezmurCategory,
   NotificationPriority,
   NotificationSender,
   OfficialDepartment,
+  PaymentSubmissionChannel,
   PropertyItemCategory,
   PropertyLoanStatus,
   RegistrationStatus,
@@ -47,6 +49,7 @@ import {
   StudentGender,
   StudentRegistrationProfile,
   StudentStudyMode,
+  SubjectComponentScoresMap,
   SubjectScoresMap,
   TeacherAccountStatus,
   TeacherGender,
@@ -235,6 +238,18 @@ export const LIMITS = {
     monthMax: 40,
     amountMax: 1000000,
     notesMax: 400,
+  },
+  paymentSubmission: {
+    yearMin: 4,
+    yearMax: 32,
+    monthMin: 2,
+    monthMax: 48,
+    txMin: 4,
+    txMax: 64,
+    amountMax: 1000000,
+    noteMax: 300,
+    reviewerNoteMax: 400,
+    screenshotMaxLen: 160000,
   },
   expense: {
     voucherMin: 4,
@@ -838,6 +853,7 @@ export function validateStudentResultPayload(input: {
   baptismalName: string;
   classLevel: AgeGroup;
   scores: SubjectScoresMap;
+  componentScores?: SubjectComponentScoresMap;
   remarks: string;
   staffEmails: string[];
 }) {
@@ -877,6 +893,25 @@ export function validateStudentResultPayload(input: {
     throw new Error('ለዚህ ክፍል ገና የትምህርት ዓይነት ስላልተመደበ ውጤት መመዝገብ አይቻልም።');
   }
 
+  const cleanComponentScores: SubjectComponentScoresMap = {};
+  if (input.componentScores && typeof input.componentScores === 'object') {
+    for (const [subjKey, compObj] of Object.entries(input.componentScores)) {
+      if (!isValidSubjectKey(subjKey) || !compObj || typeof compObj !== 'object') {
+        continue;
+      }
+      const nextCompMap: Record<string, number> = {};
+      for (const [compId, rawVal] of Object.entries(compObj).slice(0, 10)) {
+        if (!isValidIdString(compId)) continue;
+        const num = Number(rawVal);
+        if (!Number.isFinite(num)) continue;
+        nextCompMap[compId] = Math.min(100, Math.max(0, Math.round(num * 10) / 10));
+      }
+      if (Object.keys(nextCompMap).length > 0 && Object.keys(cleanComponentScores).length < 20) {
+        cleanComponentScores[subjKey as AnnualSubjectKey] = nextCompMap;
+      }
+    }
+  }
+
   const summary = computeAnnualSummary(scores, input.classLevel);
 
   const staffEmails = Array.from(
@@ -899,6 +934,9 @@ export function validateStudentResultPayload(input: {
     baptismalName,
     classLevel: input.classLevel,
     scores,
+    ...(Object.keys(cleanComponentScores).length > 0
+      ? { componentScores: cleanComponentScores }
+      : {}),
     totalScore: summary.totalScore,
     averageOutOf100: summary.averageOutOf100,
     remarks,
@@ -3149,5 +3187,214 @@ export function validateClassCurriculumPayload(input: {
     updatedByName,
   };
 }
+
+export function validateSubjectMarkSchemePayload(input: {
+  classLevel: ClassLevelKey;
+  subjectKey: AnnualSubjectKey;
+  items: Array<{ id?: string; labelAm: string; maxPoints: number }>;
+  updatedByName?: string;
+}) {
+  if (!['kedamay', 'kaelay', 'salsay', 'rabay'].includes(input.classLevel)) {
+    throw new Error('የክፍል ደረጃው ትክክል አይደለም።');
+  }
+  if (!isValidSubjectKey(input.subjectKey)) {
+    throw new Error('የትምህርት ዓይነት መለያው ትክክል አይደለም።');
+  }
+  const rawItems = Array.isArray(input.items) ? input.items : [];
+  if (rawItems.length < 1 || rawItems.length > 10) {
+    throw new Error('ቢያንስ 1 እና ቢበዛ 10 የምዘና ክፍሎች መኖር አለባቸው።');
+  }
+
+  const seenIds = new Set<string>();
+  const items: MarkSchemeComponent[] = [];
+  let sum = 0;
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const raw = rawItems[i];
+    const labelAm = sanitizeText(raw.labelAm || '', 80);
+    if (labelAm.length < 1) {
+      throw new Error(`የተራ ቁጥር ${i + 1} የምዘና ክፍል ስም ያስፈልጋል።`);
+    }
+    const numPoints = Math.round(Number(raw.maxPoints) * 10) / 10;
+    if (!Number.isFinite(numPoints) || numPoints < 1 || numPoints > 100) {
+      throw new Error(`"${labelAm}" ከ1 እስከ 100 ነጥብ መሆን አለበት።`);
+    }
+
+    const baseId =
+      raw.id && isValidIdString(raw.id.trim())
+        ? raw.id.trim().slice(0, 64)
+        : `comp_${i + 1}`;
+    let finalId = baseId;
+    let suffix = 2;
+    while (seenIds.has(finalId)) {
+      finalId = `${baseId}_${suffix}`;
+      suffix += 1;
+    }
+    seenIds.add(finalId);
+    sum = Math.round((sum + numPoints) * 10) / 10;
+    items.push({
+      id: finalId,
+      labelAm,
+      maxPoints: numPoints,
+    });
+  }
+
+  if (Math.abs(sum - 100) > 0.01) {
+    throw new Error(
+      `የምዘና ክፍሎቹ አጠቃላይ ድምር ልክ 100 መሆን አለበት (አሁን ${sum}/100 ነው)።`
+    );
+  }
+
+  const updatedByName = sanitizeText(input.updatedByName || '', 120) || 'መምህር';
+
+  return {
+    classLevel: input.classLevel,
+    subjectKey: input.subjectKey,
+    items,
+    updatedByName,
+  };
+}
+
+export function normalizeTransactionIdKey(raw: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  if (cleaned.length < LIMITS.paymentSubmission.txMin || cleaned.length > LIMITS.paymentSubmission.txMax) {
+    throw new Error(
+      'እባክዎ ትክክለኛ የTransaction ID ቁጥር (ቢያንስ 4 ፊደላት/ቁጥሮች) ያስገቡ።'
+    );
+  }
+  return cleaned;
+}
+
+export async function compressPaymentScreenshot(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('እባክዎ ትክክለኛ የምስል ፋይል (JPG / PNG / WebP) ብቻ ይምረጡ።');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('የክፍያውን Screenshot ምስል ማንበብ አልተቻለም።'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 920;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    let targetW = Math.max(120, Math.round(img.width * scale));
+    let targetH = Math.max(120, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('የክፍያውን Screenshot ማዘጋጀት አልተቻለም።');
+    }
+
+    const encodeAt = (w: number, h: number, quality: number) => {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+
+    let dataUrl = encodeAt(targetW, targetH, 0.78);
+    if (dataUrl.length > 145000) {
+      dataUrl = encodeAt(targetW, targetH, 0.6);
+    }
+    if (dataUrl.length > 145000) {
+      targetW = Math.max(120, Math.round(targetW * 0.75));
+      targetH = Math.max(120, Math.round(targetH * 0.75));
+      dataUrl = encodeAt(targetW, targetH, 0.5);
+    }
+    if (dataUrl.length > 155000) {
+      dataUrl = encodeAt(targetW, targetH, 0.35);
+    }
+    if (dataUrl.length > LIMITS.paymentSubmission.screenshotMaxLen) {
+      throw new Error('የScreenshot ፋይሉ መጠን በጣም ትልቅ ነው። እባክዎ አነስ ያለ ምስል ይምረጡ።');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+const VALID_PAYMENT_CHANNELS: readonly PaymentSubmissionChannel[] = [
+  'telebirr',
+  'cbe_bank',
+  'cbe_birr',
+  'abyssinia_bank',
+  'other',
+];
+
+export function validatePaymentSubmissionPayload(input: {
+  academicYear: string;
+  monthLabelAm: string;
+  amountEtb: number;
+  paymentChannel: PaymentSubmissionChannel;
+  transactionId: string;
+  screenshotDataUrl: string;
+  studentNote?: string;
+  studentUid: string;
+  studentName: string;
+  baptismalName: string;
+  classLevel: AgeGroup;
+}) {
+  const academicYear = sanitizeText(input.academicYear, LIMITS.paymentSubmission.yearMax);
+  const monthLabelAm = sanitizeText(input.monthLabelAm, LIMITS.paymentSubmission.monthMax);
+  const transactionId = sanitizeText(input.transactionId, LIMITS.paymentSubmission.txMax);
+  const txKey = normalizeTransactionIdKey(transactionId);
+  const screenshotDataUrl = (input.screenshotDataUrl || '').trim();
+  const studentNote = sanitizeText(input.studentNote || '', LIMITS.paymentSubmission.noteMax);
+  const studentUid = sanitizeText(input.studentUid, 128);
+  const studentName = sanitizeText(input.studentName, 120);
+  const baptismalName = sanitizeText(input.baptismalName || '', 100);
+  const amountEtb = Math.round(Number(input.amountEtb) * 100) / 100;
+
+  if (academicYear.length < LIMITS.paymentSubmission.yearMin) {
+    throw new Error('የትምህርት ዓመት መሞላት አለበት።');
+  }
+  if (monthLabelAm.length < LIMITS.paymentSubmission.monthMin) {
+    throw new Error('የሚከፍሉበት ወር መመረጥ/መሞላት አለበት።');
+  }
+  if (!Number.isFinite(amountEtb) || amountEtb <= 0 || amountEtb > LIMITS.paymentSubmission.amountMax) {
+    throw new Error('የክፍያው የብር መጠን ከ 0 በላይ መሆን አለበት።');
+  }
+  if (!VALID_PAYMENT_CHANNELS.includes(input.paymentChannel)) {
+    throw new Error('እባክዎ ትክክለኛ የክፍያ መንገድ ይምረጡ።');
+  }
+  if (
+    !screenshotDataUrl.startsWith('data:image/') ||
+    screenshotDataUrl.length < 30 ||
+    screenshotDataUrl.length > LIMITS.paymentSubmission.screenshotMaxLen
+  ) {
+    throw new Error('እባክዎ የክፍያውን ደረሰኝ Screenshot ምስል ይስቀሉ።');
+  }
+  if (!isValidIdString(studentUid)) {
+    throw new Error('ትክክለኛ የተማሪ መለያ (UID) ያስፈልጋል።');
+  }
+  if (studentName.length < 2) {
+    throw new Error('የተማሪ ስም መሞላት አለበት።');
+  }
+
+  return {
+    academicYear,
+    monthLabelAm,
+    amountEtb,
+    paymentChannel: input.paymentChannel,
+    transactionId,
+    txKey,
+    screenshotDataUrl,
+    studentNote,
+    studentUid,
+    studentName,
+    baptismalName,
+    classLevel: input.classLevel,
+  };
+}
+
 
 

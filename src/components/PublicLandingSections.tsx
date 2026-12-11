@@ -4,7 +4,6 @@ import {
   BookOpen,
   Calendar,
   Clock,
-  GraduationCap,
   Image as ImageIcon,
   Mail,
   Search,
@@ -780,14 +779,6 @@ export function PublicLandingSections({
               >
                 <UserPlus className="w-4 h-4" />
                 <span>አባልነት ምዝገባ</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('teacher')}
-                className="px-5 py-3 text-sm font-semibold text-white/90 hover:text-white border border-white/25 hover:bg-white/10 rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
-              >
-                <GraduationCap className="w-4 h-4 text-amber-200" />
-                <span>የመምህራን መድረክ</span>
               </button>
             </div>
           </div>

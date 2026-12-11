@@ -77,6 +77,7 @@ import {
   StudentDelegate,
   StudentDirectoryEntry,
   StudentNotification,
+  StudentPaymentSubmission,
   TeacherAccessRequest,
   TeacherAccount,
   TeacherRecord,
@@ -187,6 +188,7 @@ interface AdminDashboardProps {
   assignments?: Assignment[];
   assignmentSubmissions?: AssignmentSubmission[];
   contributions?: MemberContribution[];
+  paymentSubmissions?: StudentPaymentSubmission[];
   expenses?: SchoolExpense[];
   propertyItems?: PropertyItem[];
   propertyLoans?: PropertyLoan[];
@@ -235,6 +237,7 @@ export function AdminDashboard({
   assignments = [],
   assignmentSubmissions = [],
   contributions = [],
+  paymentSubmissions = [],
   expenses = [],
   propertyItems = [],
   propertyLoans = [],
@@ -656,7 +659,10 @@ export function AdminDashboard({
       id: 'contributions',
       label: 'መዋጮ እና ወጪ',
       icon: <Coins className="w-4 h-4" />,
-      count: contributions.length + expenses.length,
+      count:
+        contributions.length +
+        expenses.length +
+        paymentSubmissions.filter((p) => p.status === 'pending').length,
       group: 'finance',
     },
     {
@@ -1691,6 +1697,7 @@ export function AdminDashboard({
                   <AdminContributionsSection
                     user={user}
                     contributions={contributions}
+                    paymentSubmissions={paymentSubmissions}
                     expenses={expenses}
                     propertyItems={propertyItems}
                     propertyLoans={propertyLoans}

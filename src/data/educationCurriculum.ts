@@ -5,7 +5,9 @@ import {
   ClassCurriculumDoc,
   ClassCurriculumSubject,
   ClassLevelKey,
+  MarkSchemeComponent,
   OfficialSubjectKey,
+  SubjectMarkScheme,
   SubjectScoresMap,
   Teaching,
   TeachingCategory,
@@ -299,6 +301,120 @@ export function useClassCurricula(): ClassLevelCurriculum[] {
     getCurriculumSnapshot,
     getCurriculumSnapshot
   );
+}
+
+// ============================================================================
+// TEACHER-CUSTOMIZABLE /100 MARK LIST BREAKDOWN STORE (subjectMarkSchemes)
+// ============================================================================
+
+export interface MarkSchemePreset {
+  id: string;
+  labelAm: string;
+  items: MarkSchemeComponent[];
+}
+
+export const DEFAULT_MARK_SCHEME_PRESETS: MarkSchemePreset[] = [
+  {
+    id: 'standard_5_parts',
+    labelAm: 'መደበኛ (40% ማጠቃለያ + 20% ወርሐዊ + 25% የቃል/ቤት ሥራ + 10% ክዊዝ + 5% ተገኝነት)',
+    items: [
+      { id: 'final_exam', labelAm: 'ማጠቃለያ ፈተና (Final)', maxPoints: 40 },
+      { id: 'monthly_exam', labelAm: 'ወርሐዊ ፈተና', maxPoints: 20 },
+      { id: 'oral_homework', labelAm: 'የቃል ጥያቄና የቤት ሥራ', maxPoints: 25 },
+      { id: 'quiz', labelAm: 'ክዊዝ (Quiz)', maxPoints: 10 },
+      { id: 'attendance', labelAm: 'ተገኝነት (Attendance)', maxPoints: 5 },
+    ],
+  },
+  {
+    id: 'midterm_split',
+    labelAm: 'አጋማሽ እና ወርሐዊ (40% ማጠቃለያ + 20% አጋማሽ + 15% ወርሐዊ + 15% የቤት ሥራ + 10% ተገኝነት)',
+    items: [
+      { id: 'final_exam', labelAm: 'ማጠቃለያ ፈተና (Final)', maxPoints: 40 },
+      { id: 'mid_exam', labelAm: 'አጋማሽ ፈተና (Midterm)', maxPoints: 20 },
+      { id: 'monthly_exam', labelAm: 'ወርሐዊ ፈተና', maxPoints: 15 },
+      { id: 'assignment', labelAm: 'የቤት ሥራ / ልምምድ', maxPoints: 15 },
+      { id: 'attendance', labelAm: 'ተገኝነት (Attendance)', maxPoints: 10 },
+    ],
+  },
+  {
+    id: 'simple_3_parts',
+    labelAm: 'ቀላል ክፍፍል (50% ማጠቃለያ + 30% ተከታታይ ምዘና + 20% ክዊዝና ተገኝነት)',
+    items: [
+      { id: 'final_exam', labelAm: 'ማጠቃለያ ፈተና (Final)', maxPoints: 50 },
+      { id: 'continuous', labelAm: 'ተከታታይ ምዘና (ወርሐዊ/የቤት ሥራ)', maxPoints: 30 },
+      { id: 'quiz_attendance', labelAm: 'ክዊዝ እና ተገኝነት', maxPoints: 20 },
+    ],
+  },
+];
+
+export function makeMarkSchemeDocId(
+  classLevel: AgeGroup,
+  subjectKey: AnnualSubjectKey
+): string {
+  return `${normalizeClassLevel(classLevel)}__${subjectKey}`;
+}
+
+let markSchemeSnapshot: Record<string, SubjectMarkScheme> = {};
+const markSchemeListeners = new Set<() => void>();
+
+export function syncDynamicMarkSchemes(docs: SubjectMarkScheme[]): void {
+  const next: Record<string, SubjectMarkScheme> = {};
+  for (const d of docs) {
+    if (!CLASS_LEVEL_KEYS.includes(d.classLevel)) continue;
+    const docId = makeMarkSchemeDocId(d.classLevel, d.subjectKey);
+    next[docId] = {
+      ...d,
+      id: d.id || docId,
+      items: Array.isArray(d.items) ? d.items : [],
+    };
+  }
+  markSchemeSnapshot = next;
+  for (const listener of markSchemeListeners) {
+    listener();
+  }
+}
+
+export function subscribeMarkSchemeUpdates(listener: () => void): () => void {
+  markSchemeListeners.add(listener);
+  return () => {
+    markSchemeListeners.delete(listener);
+  };
+}
+
+function getMarkSchemeSnapshot(): Record<string, SubjectMarkScheme> {
+  return markSchemeSnapshot;
+}
+
+export function useSubjectMarkSchemes(): Record<string, SubjectMarkScheme> {
+  return useSyncExternalStore(
+    subscribeMarkSchemeUpdates,
+    getMarkSchemeSnapshot,
+    getMarkSchemeSnapshot
+  );
+}
+
+export function getSubjectMarkScheme(
+  classLevel: AgeGroup,
+  subjectKey: AnnualSubjectKey,
+  map: Record<string, SubjectMarkScheme> = markSchemeSnapshot
+): SubjectMarkScheme | undefined {
+  return map[makeMarkSchemeDocId(classLevel, subjectKey)];
+}
+
+export function computeComponentTotalScore(
+  items: MarkSchemeComponent[],
+  values: Record<string, number> | undefined
+): number {
+  if (!items || items.length === 0) return 0;
+  let sum = 0;
+  for (const item of items) {
+    const raw = Number(values?.[item.id] ?? 0);
+    if (Number.isFinite(raw)) {
+      const clamped = Math.min(item.maxPoints, Math.max(0, raw));
+      sum += clamped;
+    }
+  }
+  return clampScore100(sum);
 }
 
 export function isValidSubjectKeyFormat(key: unknown): key is string {

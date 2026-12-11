@@ -39,6 +39,7 @@ interface DepartmentAttendancePanelProps {
   user: User;
   isSuperAdmin: boolean;
   studentDirectory: StudentDirectoryEntry[];
+  allowedClasses?: ClassLevelKey[];
 }
 
 interface RosterStudent {
@@ -89,6 +90,7 @@ export function DepartmentAttendancePanel({
   user,
   isSuperAdmin,
   studentDirectory,
+  allowedClasses,
 }: DepartmentAttendancePanelProps) {
   const cfg = DEPT_WORKSPACE_CONFIGS[dept];
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
@@ -101,7 +103,18 @@ export function DepartmentAttendancePanel({
   const [sessionTitle, setSessionTitle] = useState<string>(
     `ሳምንታዊ የ${cfg.nameAm} መርሐግብር`
   );
-  const [classFilter, setClassFilter] = useState<ClassLevelKey>('kedamay');
+  const visibleClasses = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return OFFICIAL_CLASS_CURRICULA;
+    return OFFICIAL_CLASS_CURRICULA.filter((c) => allowedClasses.includes(c.key));
+  }, [allowedClasses]);
+  const [classFilter, setClassFilter] = useState<ClassLevelKey>(
+    () => (allowedClasses && allowedClasses[0]) || 'kedamay'
+  );
+  useEffect(() => {
+    if (visibleClasses.length > 0 && !visibleClasses.some((c) => c.key === classFilter)) {
+      setClassFilter(visibleClasses[0].key);
+    }
+  }, [visibleClasses, classFilter]);
   const [studyModeFilter, setStudyModeFilter] = useState<'all' | StudentStudyMode>('all');
   const [studentSearch, setStudentSearch] = useState('');
 
@@ -322,7 +335,10 @@ export function DepartmentAttendancePanel({
         recordedByDelegate: boolean;
       }
     >();
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
     for (const rec of records) {
+      if (allowedSet && !allowedSet.has(normalizeClassLevel(rec.classLevel))) continue;
       const cur = grouped.get(rec.sessionDate) || {
         sessionDate: rec.sessionDate,
         sessionTitle: rec.sessionTitle,
@@ -342,12 +358,17 @@ export function DepartmentAttendancePanel({
     return Array.from(grouped.values()).sort((a, b) =>
       b.sessionDate.localeCompare(a.sessionDate)
     );
-  }, [records]);
+  }, [records, allowedClasses]);
 
-  const sessionRecords = useMemo(
-    () => records.filter((rec) => rec.sessionDate === sessionDate),
-    [records, sessionDate]
-  );
+  const sessionRecords = useMemo(() => {
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
+    return records.filter(
+      (rec) =>
+        rec.sessionDate === sessionDate &&
+        (!allowedSet || allowedSet.has(normalizeClassLevel(rec.classLevel)))
+    );
+  }, [records, sessionDate, allowedClasses]);
 
   const handleMarkAllFiltered = (status: AttendanceStatus) => {
     setErrorMsg(null);
@@ -472,8 +493,18 @@ export function DepartmentAttendancePanel({
         </div>
 
         {/* Dedicated Class-Only Selector Buttons */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-          {OFFICIAL_CLASS_CURRICULA.map((cls) => {
+        <div
+          className={`grid grid-cols-2 ${
+            visibleClasses.length >= 4
+              ? 'sm:grid-cols-4'
+              : visibleClasses.length === 3
+              ? 'sm:grid-cols-3'
+              : visibleClasses.length === 2
+              ? 'sm:grid-cols-2'
+              : 'sm:grid-cols-1'
+          } gap-1.5`}
+        >
+          {visibleClasses.map((cls) => {
             const active = classFilter === cls.key;
             return (
               <button

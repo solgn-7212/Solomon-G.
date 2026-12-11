@@ -26,6 +26,7 @@ interface AdminAssignmentsSectionProps {
   submissions: AssignmentSubmission[];
   studentAccounts: StudentAccount[];
   studentDirectory: StudentDirectoryEntry[];
+  allowedClasses?: ClassLevelKey[];
   onNotice?: (msg: string) => void;
   onError?: (msg: string) => void;
 }
@@ -43,9 +44,20 @@ export function AdminAssignmentsSection({
   submissions,
   studentAccounts,
   studentDirectory,
+  allowedClasses,
   onNotice,
   onError,
 }: AdminAssignmentsSectionProps) {
+  const visibleClasses: ClassLevelKey[] = useMemo(
+    () =>
+      allowedClasses && allowedClasses.length > 0
+        ? allowedClasses
+        : ['kedamay', 'kaelay', 'salsay', 'rabay'],
+    [allowedClasses]
+  );
+  const isClassRestricted = Boolean(
+    allowedClasses && allowedClasses.length > 0 && allowedClasses.length < 4
+  );
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleAm, setTitleAm] = useState('');
@@ -90,8 +102,12 @@ export function AdminAssignmentsSection({
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
-  }, [studentDirectory, studentAccounts]);
+    const list = Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
+    if (allowedClasses && allowedClasses.length > 0) {
+      return list.filter((s) => allowedClasses.includes(s.classLevel));
+    }
+    return list;
+  }, [studentDirectory, studentAccounts, allowedClasses]);
 
   const gradingAssignment = useMemo(
     () => assignments.find((a) => a.id === gradingAssignmentId) || null,
@@ -103,7 +119,7 @@ export function AdminAssignmentsSection({
     setTitleAm('');
     setDescriptionAm('');
     setTaskType('oral_exam');
-    setClassLevel('all');
+    setClassLevel(isClassRestricted ? visibleClasses[0] || 'kedamay' : 'all');
     setSubjectLabel('ነገረ ሃይማኖት');
     setDueDate(new Date().toISOString().slice(0, 10));
     setMaxScore(20);
@@ -193,13 +209,23 @@ export function AdminAssignmentsSection({
 
   const filteredAssignments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return assignments;
-    return assignments.filter(
-      (a) =>
+    const allowedSet =
+      allowedClasses && allowedClasses.length > 0 ? new Set(allowedClasses) : null;
+    return assignments.filter((a) => {
+      if (allowedSet) {
+        if (a.classLevel === 'all') {
+          if (isClassRestricted && a.authorId !== user.uid) return false;
+        } else if (!allowedSet.has(normalizeClassLevel(a.classLevel))) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
         a.titleAm.toLowerCase().includes(q) ||
         a.subjectLabel.toLowerCase().includes(q)
-    );
-  }, [assignments, searchQuery]);
+      );
+    });
+  }, [assignments, searchQuery, allowedClasses, isClassRestricted, user.uid]);
 
   const assignmentSubmissions = useMemo(() => {
     if (!gradingAssignment) return [];
@@ -306,8 +332,8 @@ export function AdminAssignmentsSection({
                   onChange={(e) => setClassLevel(e.target.value as ExamClassLevel)}
                   className="w-full px-3 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md"
                 >
-                  <option value="all">ለሁሉም ክፍሎች</option>
-                  {(['kedamay', 'kaelay', 'salsay', 'rabay'] as ClassLevelKey[]).map((k) => (
+                  {!isClassRestricted && <option value="all">ለሁሉም ክፍሎች</option>}
+                  {visibleClasses.map((k) => (
                     <option key={k} value={k}>
                       {CLASS_LEVEL_LABELS[k]}
                     </option>

@@ -41,6 +41,7 @@ import {
 } from '../services/notificationEmailService';
 import {
   AttendanceRecord,
+  ClassLevelKey,
   EmailDeliveryStatus,
   EmailDispatchChannel,
   EmailDispatchLog,
@@ -63,6 +64,7 @@ interface StudentNotificationManagerProps {
   notifications: StudentNotification[];
   heading: string;
   subtitle: string;
+  allowedClasses?: ClassLevelKey[];
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
   // Optional Admin Automated Alert & Email Center props
@@ -162,6 +164,7 @@ export function StudentNotificationManager({
   notifications,
   heading,
   subtitle,
+  allowedClasses,
   onNotice,
   onError,
   user = null,
@@ -174,6 +177,7 @@ export function StudentNotificationManager({
 }: StudentNotificationManagerProps) {
   const isAdminMode = senderDepartment === 'admin';
   const isTeacherMode = senderDepartment === 'teacher';
+  const isClassRestricted = Boolean(allowedClasses && allowedClasses.length > 0);
   const scopedDept: OfficialDepartment =
     senderDepartment === 'admin' || senderDepartment === 'teacher'
       ? 'education_training'
@@ -191,12 +195,29 @@ export function StudentNotificationManager({
   // Manual Broadcast state
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
-  const [targetClassLevel, setTargetClassLevel] = useState<ExamClassLevel>('all');
+  const [targetClassLevel, setTargetClassLevel] = useState<ExamClassLevel>(
+    allowedClasses && allowedClasses.length > 0 ? allowedClasses[0] : 'all'
+  );
   const [targetDepartment, setTargetDepartment] = useState<'all' | OfficialDepartment>('all');
   const [priority, setPriority] = useState<NotificationPriority>('normal');
   const [alsoEmailBroadcast, setAlsoEmailBroadcast] = useState(false);
   const [sending, setSending] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return;
+    if (targetClassLevel === 'all' || !allowedClasses.includes(targetClassLevel as ClassLevelKey)) {
+      setTargetClassLevel(allowedClasses[0]);
+    }
+  }, [allowedClasses, targetClassLevel]);
+
+  const scopedNotifications = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return notifications;
+    const allowedSet = new Set(allowedClasses);
+    return notifications.filter(
+      (n) => n.targetClassLevel !== 'all' && allowedSet.has(normalizeClassLevel(n.targetClassLevel))
+    );
+  }, [notifications, allowedClasses]);
 
   // Automated Exam Alerts state
   const [examChannel, setExamChannel] = useState<EmailDispatchChannel>('in_portal');
@@ -1280,11 +1301,21 @@ export function StudentNotificationManager({
                   onChange={(e) => setTargetClassLevel(e.target.value as ExamClassLevel)}
                   className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
                 >
-                  <option value="all">ሁሉም ተማሪዎች (ሁሉም ክፍሎች)</option>
-                  <option value="kedamay">{CLASS_LEVEL_LABELS.kedamay}</option>
-                  <option value="kaelay">{CLASS_LEVEL_LABELS.kaelay}</option>
-                  <option value="salsay">{CLASS_LEVEL_LABELS.salsay}</option>
-                  <option value="rabay">{CLASS_LEVEL_LABELS.rabay}</option>
+                  {!isClassRestricted ? (
+                    <>
+                      <option value="all">ሁሉም ተማሪዎች (ሁሉም ክፍሎች)</option>
+                      <option value="kedamay">{CLASS_LEVEL_LABELS.kedamay}</option>
+                      <option value="kaelay">{CLASS_LEVEL_LABELS.kaelay}</option>
+                      <option value="salsay">{CLASS_LEVEL_LABELS.salsay}</option>
+                      <option value="rabay">{CLASS_LEVEL_LABELS.rabay}</option>
+                    </>
+                  ) : (
+                    allowedClasses!.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {CLASS_LEVEL_LABELS[cls]}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -1395,15 +1426,15 @@ export function StudentNotificationManager({
           <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg shadow-sm divide-y divide-[#DFCFAF]">
             <div className="px-5 py-3 bg-[#FBF4E2]/70 flex items-center justify-between">
               <h3 className="text-sm font-bold text-[#8B1E1E]">
-                ❖ የተላኩ ማሳወቂያዎች ({notifications.length})
+                ❖ የተላኩ ማሳወቂያዎች ({scopedNotifications.length})
               </h3>
             </div>
-            {notifications.length === 0 ? (
+            {scopedNotifications.length === 0 ? (
               <div className="p-6 text-xs text-[#5C4E3D] text-center">
                 ገና የተላከ የተማሪ ማሳወቂያ የለም።
               </div>
             ) : (
-              notifications.map((item) => (
+              scopedNotifications.map((item) => (
                 <div key={item.id} className="p-5 flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1.5 flex-1 min-w-[240px]">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C4E3D]">

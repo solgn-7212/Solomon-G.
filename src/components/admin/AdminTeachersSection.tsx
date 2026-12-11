@@ -367,7 +367,7 @@ export function AdminTeachersSection({
             className="px-3.5 py-2 text-xs font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>የመምህራን መድረክ ክፈት</span>
+            <span>የመምህር መግቢያ ክፈት</span>
           </button>
           <button
             type="button"
@@ -474,7 +474,7 @@ export function AdminTeachersSection({
         {filteredPhoneTeachers.length === 0 ? (
           <div className="p-5 text-xs text-[#5C4E3D]">
             {teacherAccounts.length === 0
-              ? 'እስካሁን በስልክ ቁጥር የተመዘገበ መምህር የለም። መምህራን /#/teacher ገብተው «አዲስ መምህር ምዝገባ» የሚለውን በመምረጥ መመዝገብ ይችላሉ።'
+              ? 'እስካሁን በስልክ ቁጥር የተመዘገበ መምህር የለም። «አዲስ መምህር ጨምር» በመጫን መምህሩን መዝግበው ክፍል ይመድቡለት።'
               : 'በዚህ ማጣሪያ ውስጥ የተመዘገበ መምህር የለም።'}
           </div>
         ) : (
@@ -914,7 +914,7 @@ export function AdminTeachersSection({
           <div className="p-8 text-center text-xs text-[#5C4E3D] space-y-2">
             <p>እስካሁን የተመደበ መምህር የለም።</p>
             <p>
-              «አዲስ መምህር ጨምር» የሚለውን ይጠቀሙ ወይም መምህራን በ <code>/#/teacher</code> ገብተው እንዲጠይቁ ያድርጉ።
+              ከላይ ያለውን «አዲስ መምህር ጨምር» ቁልፍ ተጠቅመው መምህር ይመዝግቡና ክፍል ይመድቡ።
             </p>
           </div>
         ) : (

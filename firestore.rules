@@ -414,7 +414,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'academicYear', 'studentUid', 'studentEmail', 'studentName',
-          'baptismalName', 'classLevel', 'scores', 'totalScore',
+          'baptismalName', 'classLevel', 'scores', 'componentScores', 'totalScore',
           'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid',
           'createdAt', 'updatedAt'
         ]) &&
@@ -428,6 +428,7 @@ service cloud.firestore {
         data.scores is map &&
         data.scores.keys().size() >= 1 &&
         data.scores.keys().size() <= 20 &&
+        (!('componentScores' in data) || (data.componentScores is map && data.componentScores.keys().size() <= 20)) &&
         (data.totalScore is int || data.totalScore is float) &&
         data.totalScore >= 0 && data.totalScore <= 2000 &&
         isValidScore100(data.averageOutOf100) &&
@@ -622,7 +623,10 @@ service cloud.firestore {
           'authorId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.studentUid) &&
-        data.alertType in ['welcome', 'upcoming_exam', 'missing_attendance', 'custom'] &&
+        data.alertType in [
+          'welcome', 'upcoming_exam', 'missing_attendance',
+          'payment_approved', 'payment_rejected', 'custom'
+        ] &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
         data.message is string && data.message.size() >= 4 && data.message.size() <= 2000 &&
         data.priority in ['normal', 'urgent'] &&
@@ -1276,6 +1280,88 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMarkSchemeItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'labelAm', 'maxPoints']) &&
+        item.keys().hasOnly(['id', 'labelAm', 'maxPoints']) &&
+        isValidId(item.id) &&
+        item.labelAm is string && item.labelAm.size() >= 1 && item.labelAm.size() <= 80 &&
+        (item.maxPoints is int || item.maxPoints is float) &&
+        item.maxPoints >= 1 && item.maxPoints <= 100;
+    }
+
+    function isValidSubjectMarkScheme(data) {
+      return data.keys().hasAll([
+          'classLevel', 'subjectKey', 'items', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classLevel', 'subjectKey', 'items', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        isValidAnnualSubject(data.subjectKey) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 10 &&
+        isValidMarkSchemeItem(data.items[0]) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentTransactionLock(data) {
+      return data.keys().hasAll([
+          'txKey', 'submissionId', 'status', 'academicYear', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'txKey', 'submissionId', 'status', 'academicYear', 'createdAt', 'updatedAt'
+        ]) &&
+        data.txKey is string && data.txKey.size() >= 4 && data.txKey.size() <= 64 && data.txKey.matches('^[A-Z0-9]+$') &&
+        isValidId(data.submissionId) &&
+        data.status in ['pending', 'approved'] &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentPaymentSubmission(data) {
+      return data.keys().hasAll([
+          'academicYear', 'monthLabelAm', 'amountEtb', 'paymentChannel',
+          'transactionId', 'txKey', 'screenshotDataUrl', 'studentNote',
+          'studentUid', 'studentName', 'baptismalName', 'classLevel',
+          'status', 'reviewedByUid', 'reviewedByName', 'reviewerNote',
+          'contributionId', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'academicYear', 'monthLabelAm', 'amountEtb', 'paymentChannel',
+          'transactionId', 'txKey', 'screenshotDataUrl', 'studentNote',
+          'studentUid', 'studentName', 'baptismalName', 'classLevel',
+          'status', 'reviewedByUid', 'reviewedByName', 'reviewerNote',
+          'contributionId', 'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
+        data.monthLabelAm is string && data.monthLabelAm.size() >= 2 && data.monthLabelAm.size() <= 48 &&
+        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.paymentChannel in ['telebirr', 'cbe_bank', 'cbe_birr', 'abyssinia_bank', 'other'] &&
+        data.transactionId is string && data.transactionId.size() >= 4 && data.transactionId.size() <= 64 &&
+        data.txKey is string && data.txKey.size() >= 4 && data.txKey.size() <= 64 && data.txKey.matches('^[A-Z0-9]+$') &&
+        data.screenshotDataUrl is string && data.screenshotDataUrl.size() >= 30 && data.screenshotDataUrl.size() <= 160000 &&
+        data.screenshotDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        data.studentNote is string && data.studentNote.size() <= 300 &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        isValidClassLevel(data.classLevel) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        data.reviewerNote is string && data.reviewerNote.size() <= 400 &&
+        data.contributionId is string && data.contributionId.size() <= 128 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collections ---
     match /teachings/{teachingId} {
       allow get, list: if true;
@@ -1577,7 +1663,7 @@ service cloud.firestore {
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'academicYear', 'studentUid', 'studentEmail', 'studentName',
-          'baptismalName', 'classLevel', 'scores', 'totalScore',
+          'baptismalName', 'classLevel', 'scores', 'componentScores', 'totalScore',
           'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid', 'updatedAt'
         ]);
       allow delete: if isValidId(resultId) && (
@@ -2697,6 +2783,145 @@ service cloud.firestore {
         ]);
       allow delete: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
         (isBootstrappedAdmin() || isDeptStaff('education_training'));
+    }
+
+    match /subjectMarkSchemes/{schemeId} {
+      allow get, list: if true;
+      allow create: if isValidId(schemeId) &&
+        isValidSubjectMarkScheme(incoming()) &&
+        schemeId == (incoming().classLevel + '__' + incoming().subjectKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().updatedByUid)
+        );
+      allow update: if isValidId(schemeId) &&
+        isValidSubjectMarkScheme(incoming()) &&
+        incoming().classLevel == existing().classLevel &&
+        incoming().subjectKey == existing().subjectKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedPhoneTeacher(incoming().updatedByUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'items', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]);
+      allow delete: if isValidId(schemeId) && (
+        isTeacher() ||
+        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
+      );
+    }
+
+    match /paymentTransactionLocks/{txKey} {
+      allow get: if isValidId(txKey) && txKey.size() >= 4 && txKey.size() <= 64;
+      allow list: if isDeptStaff('finance_property');
+      allow create: if isValidId(txKey) &&
+        isValidPaymentTransactionLock(incoming()) &&
+        incoming().txKey == txKey &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('finance_property') && incoming().status in ['pending', 'approved']) ||
+          (
+            incoming().status == 'pending' &&
+            existsAfter(/databases/$(database)/documents/paymentSubmissions/$(incoming().submissionId)) &&
+            getAfter(/databases/$(database)/documents/paymentSubmissions/$(incoming().submissionId)).data.txKey == txKey &&
+            getAfter(/databases/$(database)/documents/paymentSubmissions/$(incoming().submissionId)).data.status == 'pending'
+          )
+        );
+      allow update: if isValidId(txKey) &&
+        isDeptStaff('finance_property') &&
+        isValidPaymentTransactionLock(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status == 'approved' &&
+        incoming().txKey == existing().txKey &&
+        incoming().submissionId == existing().submissionId &&
+        incoming().academicYear == existing().academicYear &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(txKey) && (
+        isBootstrappedAdmin() ||
+        (isDeptStaff('finance_property') && existing().status == 'pending')
+      );
+    }
+
+    match /paymentSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isDeptStaff('finance_property') ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        isDeptStaff('finance_property') ||
+        (
+          isEmailVerified() && (
+            existing().reviewedByUid == request.auth.uid ||
+            request.auth.token.email in existing().staffEmails
+          )
+        );
+      allow create: if isValidId(submissionId) &&
+        isValidStudentPaymentSubmission(incoming()) &&
+        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        incoming().status == 'pending' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByName == '' &&
+        incoming().reviewerNote == '' &&
+        incoming().contributionId == '' &&
+        !exists(/databases/$(database)/documents/paymentTransactionLocks/$(incoming().txKey)) &&
+        existsAfter(/databases/$(database)/documents/paymentTransactionLocks/$(incoming().txKey)) &&
+        getAfter(/databases/$(database)/documents/paymentTransactionLocks/$(incoming().txKey)).data.submissionId == submissionId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId) &&
+        isDeptStaff('finance_property') &&
+        isValidStudentPaymentSubmission(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().reviewedByUid == request.auth.uid &&
+        incoming().academicYear == existing().academicYear &&
+        incoming().monthLabelAm == existing().monthLabelAm &&
+        incoming().amountEtb == existing().amountEtb &&
+        incoming().paymentChannel == existing().paymentChannel &&
+        incoming().transactionId == existing().transactionId &&
+        incoming().txKey == existing().txKey &&
+        incoming().screenshotDataUrl == existing().screenshotDataUrl &&
+        incoming().studentNote == existing().studentNote &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().studentName == existing().studentName &&
+        incoming().baptismalName == existing().baptismalName &&
+        incoming().classLevel == existing().classLevel &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().status == 'approved' &&
+            incoming().contributionId.size() >= 1 &&
+            existsAfter(/databases/$(database)/documents/paymentTransactionLocks/$(existing().txKey)) &&
+            getAfter(/databases/$(database)/documents/paymentTransactionLocks/$(existing().txKey)).data.status == 'approved' &&
+            getAfter(/databases/$(database)/documents/paymentTransactionLocks/$(existing().txKey)).data.submissionId == submissionId &&
+            (
+              !exists(/databases/$(database)/documents/paymentTransactionLocks/$(existing().txKey)) ||
+              get(/databases/$(database)/documents/paymentTransactionLocks/$(existing().txKey)).data.submissionId == submissionId
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedByUid', 'reviewedByName', 'reviewerNote',
+              'contributionId', 'staffEmails', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().status == 'rejected' &&
+            incoming().contributionId == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedByUid', 'reviewedByName', 'reviewerNote',
+              'staffEmails', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(submissionId) && isBootstrappedAdmin();
     }
   }
 }

@@ -14,6 +14,7 @@ import {
   query,
   QueryConstraint,
   QueryDocumentSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -79,6 +80,7 @@ import {
   GalleryPhoto,
   GalleryPhotoCategory,
   LibraryDocument,
+  MarkSchemeComponent,
   MemberContribution,
   MemberRegistration,
   Mezmur,
@@ -87,6 +89,8 @@ import {
   NotificationSender,
   OfficialDepartment,
   ParentStudentSummary,
+  PaymentSubmissionChannel,
+  PaymentTransactionLock,
   PinResetRequest,
   PinResetRequestStatus,
   PropertyItem,
@@ -111,9 +115,12 @@ import {
   StudentDirectoryEntry,
   StudentGender,
   StudentNotification,
+  StudentPaymentSubmission,
   StudentRegistrationProfile,
   StudentSession,
   StudentStudyMode,
+  SubjectComponentScoresMap,
+  SubjectMarkScheme,
   SubjectScoresMap,
   TeacherAccessRequest,
   TeacherAccessRequestStatus,
@@ -132,6 +139,7 @@ import { LIBRARY_REPOSITORY_SEEDS } from '../data/libraryRepositorySeeds';
 import {
   computeScoreOutOf100,
   createEmptySubjectScores,
+  makeMarkSchemeDocId,
   normalizeClassLevel,
 } from '../data/educationCurriculum';
 import {
@@ -146,6 +154,7 @@ import {
   isValidIdString,
   LIMITS,
   normalizePhoneToKey,
+  normalizeTransactionIdKey,
   sanitizeText,
   validateAdminTeacherAccountUpdatePayload,
   validateAssignmentPayload,
@@ -166,6 +175,7 @@ import {
   validateGalleryPhotoPayload,
   validateLibraryDocumentPayload,
   validateMezmurPayload,
+  validatePaymentSubmissionPayload,
   validatePinResetRequestPayload,
   validatePropertyItemPayload,
   validatePropertyLoanPayload,
@@ -180,6 +190,7 @@ import {
   validateStudentResubmitPayload,
   validateStudentResultPayload,
   validateStudentSelfUpdatePayload,
+  validateSubjectMarkSchemePayload,
   validateTeacherAccessRequestPayload,
   validateTeacherAccountPayload,
   validateTeacherAccountResubmitPayload,
@@ -1053,6 +1064,10 @@ export function subscribePublishedExams(
   );
 }
 
+function isPhoneTeacherStaffEmail(email: string): boolean {
+  return /^tea_[0-9]{9,15}@dtkm\.local$/i.test(email.trim());
+}
+
 export function subscribeExamsForStaff(
   userEmail: string,
   isBootstrapped: boolean,
@@ -1061,6 +1076,61 @@ export function subscribeExamsForStaff(
   maxDocs = 150
 ) {
   const path = 'exams';
+  const emitError = (error: unknown) => {
+    if (onError) {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  };
+
+  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+    let teacherDocs: Exam[] = [];
+    let publishedDocs: Exam[] = [];
+    const emitMerged = () => {
+      const map = new Map<string, Exam>();
+      for (const item of [...teacherDocs, ...publishedDocs]) {
+        map.set(item.id, item);
+      }
+      onData(Array.from(map.values()).sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt)));
+    };
+    const unsubTea = onSnapshot(
+      query(
+        collection(db, path),
+        where('authorId', '>=', 'tea_0'),
+        where('authorId', '<', 'tea_:'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        teacherDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Exam, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    const unsubPub = onSnapshot(
+      query(collection(db, path), where('status', '==', 'published'), limit(maxDocs)),
+      (snapshot) => {
+        publishedDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Exam, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    return () => {
+      unsubTea();
+      unsubPub();
+    };
+  }
+
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs))
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
@@ -1075,17 +1145,7 @@ export function subscribeExamsForStaff(
         .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
       onData(items);
     },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      } else {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    }
+    emitError
   );
 }
 
@@ -1132,6 +1192,13 @@ export function subscribeSubmissionsForStaff(
   const path = 'examSubmissions';
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('submittedAt', 'desc'), limit(maxDocs))
+    : isPhoneTeacherStaffEmail(userEmail)
+    ? query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      )
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
   return onSnapshot(
     q,
@@ -1232,6 +1299,66 @@ export function subscribeStudentResultsForStaff(
   maxDocs = 300
 ) {
   const path = 'studentResults';
+  const emitError = (error: unknown) => {
+    if (onError) {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  };
+
+  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+    let byStudent: StudentAnnualResult[] = [];
+    let byTeacher: StudentAnnualResult[] = [];
+    const emitMerged = () => {
+      const map = new Map<string, StudentAnnualResult>();
+      for (const item of [...byStudent, ...byTeacher]) {
+        map.set(item.id, item);
+      }
+      onData(Array.from(map.values()).sort((a, b) => getMillis(b.updatedAt) - getMillis(a.updatedAt)));
+    };
+    const unsubStu = onSnapshot(
+      query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        byStudent = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentAnnualResult, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    const unsubTea = onSnapshot(
+      query(
+        collection(db, path),
+        where('updatedByUid', '>=', 'tea_0'),
+        where('updatedByUid', '<', 'tea_:'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        byTeacher = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentAnnualResult, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    return () => {
+      unsubStu();
+      unsubTea();
+    };
+  }
+
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('updatedAt', 'desc'), limit(maxDocs))
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
@@ -1246,17 +1373,7 @@ export function subscribeStudentResultsForStaff(
         .sort((a, b) => getMillis(b.updatedAt) - getMillis(a.updatedAt));
       onData(items);
     },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      } else {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    }
+    emitError
   );
 }
 
@@ -1424,6 +1541,7 @@ export async function createStudentResult(
     baptismalName: string;
     classLevel: AgeGroup;
     scores: SubjectScoresMap;
+    componentScores?: SubjectComponentScoresMap;
     remarks: string;
     staffEmails: string[];
   }
@@ -1453,6 +1571,7 @@ export async function updateStudentResult(
     baptismalName: string;
     classLevel: AgeGroup;
     scores: SubjectScoresMap;
+    componentScores?: SubjectComponentScoresMap;
     remarks: string;
     staffEmails: string[];
   }
@@ -1511,6 +1630,7 @@ export async function syncSubmissionToAnnualResult(
       baptismalName: matched.baptismalName,
       classLevel: matched.classLevel,
       scores: nextScores,
+      ...(matched.componentScores ? { componentScores: matched.componentScores } : {}),
       remarks: matched.remarks,
       staffEmails: mergedStaff,
     });
@@ -2957,7 +3077,13 @@ export function subscribeDeptStudentNotifications(
   onError?: (err: Error) => void
 ) {
   const path = 'studentNotifications';
-  const q = query(collection(db, path), where('authorId', '==', authorId));
+  const isPhoneTeacher = /^tea_[0-9]{9,15}$/.test(authorId);
+  const isPhoneStudent = /^stu_[0-9]{9,15}$/.test(authorId);
+  const q = isPhoneTeacher
+    ? query(collection(db, path), where('authorId', '>=', 'tea_0'), where('authorId', '<', 'tea_:'))
+    : isPhoneStudent
+    ? query(collection(db, path), where('authorId', '>=', 'stu_0'), where('authorId', '<', 'stu_:'))
+    : query(collection(db, path), where('authorId', '==', authorId));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -2966,6 +3092,7 @@ export function subscribeDeptStudentNotifications(
           id: d.id,
           ...(d.data() as Omit<StudentNotification, 'id'>),
         }))
+        .filter((item) => (!isPhoneTeacher && !isPhoneStudent) || item.authorId === authorId)
         .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
       onData(items);
     },
@@ -3177,8 +3304,16 @@ export function subscribeDeptAttendance(
   maxDocs = 500
 ) {
   const path = 'attendance';
+  const usePhoneTeacherQuery = !isBootstrapped && isPhoneTeacherStaffEmail(staffEmail);
   const q = isBootstrapped
     ? query(collection(db, path), where('department', '==', dept), limit(maxDocs))
+    : usePhoneTeacherQuery
+    ? query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      )
     : query(
         collection(db, path),
         where('department', '==', dept),
@@ -3194,6 +3329,7 @@ export function subscribeDeptAttendance(
           id: d.id,
           ...(d.data() as Omit<AttendanceRecord, 'id'>),
         }))
+        .filter((rec) => !usePhoneTeacherQuery || rec.department === dept)
         .sort((a, b) => {
           const dateDiff = b.sessionDate.localeCompare(a.sessionDate);
           if (dateDiff !== 0) return dateDiff;
@@ -4417,6 +4553,61 @@ export function subscribeAssignmentsForStaff(
   maxDocs = 200
 ) {
   const path = 'assignments';
+  const emitError = (error: unknown) => {
+    if (onError) {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  };
+
+  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+    let teacherDocs: Assignment[] = [];
+    let openDocs: Assignment[] = [];
+    const emitMerged = () => {
+      const map = new Map<string, Assignment>();
+      for (const item of [...teacherDocs, ...openDocs]) {
+        map.set(item.id, item);
+      }
+      onData(Array.from(map.values()).sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt)));
+    };
+    const unsubTea = onSnapshot(
+      query(
+        collection(db, path),
+        where('authorId', '>=', 'tea_0'),
+        where('authorId', '<', 'tea_:'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        teacherDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Assignment, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    const unsubOpen = onSnapshot(
+      query(collection(db, path), where('status', '==', 'open'), limit(maxDocs)),
+      (snapshot) => {
+        openDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Assignment, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
+    return () => {
+      unsubTea();
+      unsubOpen();
+    };
+  }
+
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs))
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
@@ -4431,17 +4622,7 @@ export function subscribeAssignmentsForStaff(
         .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
       onData(items);
     },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      } else {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    }
+    emitError
   );
 }
 
@@ -5605,7 +5786,7 @@ export async function loginTeacherWithPhone(
   }
 
   if (!snapData) {
-    throw new Error('ይህ የስልክ ቁጥር ገና በመምህርነት አልተመዘገበም። እባክዎ መጀመሪያ «አዲስ መምህር ምዝገባ» የሚለውን ይምረጡ።');
+    throw new Error('ይህ የስልክ ቁጥር ገና በመምህርነት አልተመዘገበም። እባክዎ ዋናውን አስተዳዳሪ ያነጋግሩ።');
   }
 
   const computedHash = await hashTeacherPassword(
@@ -6232,10 +6413,18 @@ export function subscribeStudentAbsenceRequests(
 export function subscribeAllAbsenceRequests(
   onData: (items: AbsenceRequest[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 250
+  maxDocs = 250,
+  isGlobalStaff = true
 ) {
   const path = 'absenceRequests';
-  const q = query(collection(db, path), limit(maxDocs));
+  const q = isGlobalStaff
+    ? query(collection(db, path), limit(maxDocs))
+    : query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -7504,5 +7693,463 @@ export async function saveClassCurriculum(
     );
   }
 }
+
+// ============================================================================
+// TEACHER-CUSTOMIZABLE /100 MARK LIST SCHEMES PER CLASS & SUBJECT
+// ============================================================================
+
+export function subscribeSubjectMarkSchemes(
+  onData: (items: SubjectMarkScheme[]) => void,
+  onError?: (err: unknown) => void
+) {
+  const path = 'subjectMarkSchemes';
+  const q = query(collection(db, path), limit(80));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SubjectMarkScheme, 'id'>),
+      }));
+      onData(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Error surfaced via onError callback
+      }
+    }
+  );
+}
+
+export async function saveSubjectMarkScheme(
+  classLevel: ClassLevelKey,
+  subjectKey: AnnualSubjectKey,
+  items: MarkSchemeComponent[],
+  updatedByUid: string,
+  updatedByName?: string
+): Promise<void> {
+  const clean = validateSubjectMarkSchemePayload({
+    classLevel,
+    subjectKey,
+    items,
+    updatedByName,
+  });
+  const schemeId = makeMarkSchemeDocId(clean.classLevel, clean.subjectKey);
+  const path = `subjectMarkSchemes/${schemeId}`;
+  const ref = doc(db, 'subjectMarkSchemes', schemeId);
+  let existed = false;
+  try {
+    const snap = await getDoc(ref);
+    existed = snap.exists();
+    if (!existed) {
+      await setDoc(ref, {
+        classLevel: clean.classLevel,
+        subjectKey: clean.subjectKey,
+        items: clean.items,
+        updatedByUid,
+        updatedByName: clean.updatedByName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        items: clean.items,
+        updatedByUid,
+        updatedByName: clean.updatedByName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existed ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+}
+
+// ============================================================================
+// STUDENT SELF-SUBMITTED PAYMENT VERIFICATION & UNIQUE TRANSACTION ID LOCKS
+// ============================================================================
+
+export function subscribeStudentPaymentSubmissions(
+  studentUid: string,
+  onData: (items: StudentPaymentSubmission[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 100
+) {
+  if (!studentUid || !studentUid.startsWith('stu_')) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'paymentSubmissions';
+  const q = query(collection(db, path), where('studentUid', '==', studentUid), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StudentPaymentSubmission[] = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentPaymentSubmission, 'id'>),
+        }))
+        .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export function subscribeFinancePaymentSubmissions(
+  onData: (items: StudentPaymentSubmission[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 300
+) {
+  const path = 'paymentSubmissions';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StudentPaymentSubmission[] = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentPaymentSubmission, 'id'>),
+        }))
+        .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function checkPaymentTransactionKeyStatus(rawTransactionId: string): Promise<{
+  txKey: string;
+  lock: PaymentTransactionLock | null;
+}> {
+  const txKey = normalizeTransactionIdKey(rawTransactionId);
+  const lockRef = doc(db, 'paymentTransactionLocks', txKey);
+  try {
+    const snap = await getDoc(lockRef);
+    if (!snap.exists()) {
+      return { txKey, lock: null };
+    }
+    return {
+      txKey,
+      lock: {
+        id: snap.id,
+        ...(snap.data() as Omit<PaymentTransactionLock, 'id'>),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `paymentTransactionLocks/${txKey}`);
+    return { txKey, lock: null };
+  }
+}
+
+export async function createStudentPaymentSubmission(input: {
+  academicYear: string;
+  monthLabelAm: string;
+  amountEtb: number;
+  paymentChannel: PaymentSubmissionChannel;
+  transactionId: string;
+  screenshotDataUrl: string;
+  studentNote?: string;
+  studentUid: string;
+  studentName: string;
+  baptismalName: string;
+  classLevel: AgeGroup;
+}): Promise<string> {
+  const clean = validatePaymentSubmissionPayload(input);
+  const lockRef = doc(db, 'paymentTransactionLocks', clean.txKey);
+  const subRef = doc(collection(db, 'paymentSubmissions'));
+  try {
+    await runTransaction(db, async (tx) => {
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        const existingLock = lockSnap.data() as Partial<PaymentTransactionLock>;
+        if (existingLock.status === 'approved') {
+          throw new Error(
+            'ይህ Transaction ID አስቀድሞ በሌላ ክፍያ ተረጋግጦ የጸደቀ ነው። በአንድ Transaction ID በድጋሚ ማስገባት አይቻልም።'
+          );
+        }
+        throw new Error(
+          'ይህ Transaction ID አስቀድሞ ተልኮ በማረጋገጥ ሂደት ላይ ነው። በአንድ Transaction ID ሁለት ጊዜ ማስገባት አይቻልም።'
+        );
+      }
+      tx.set(subRef, {
+        ...clean,
+        status: 'pending',
+        reviewedByUid: '',
+        reviewedByName: '',
+        reviewerNote: '',
+        contributionId: '',
+        staffEmails: [BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(lockRef, {
+        txKey: clean.txKey,
+        submissionId: subRef.id,
+        status: 'pending',
+        academicYear: clean.academicYear,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return subRef.id;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('Transaction ID')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `paymentSubmissions/${subRef.id}`);
+    return subRef.id;
+  }
+}
+
+function mapChannelToContributionMethod(
+  channel: PaymentSubmissionChannel
+): ContributionPaymentMethod {
+  if (channel === 'telebirr') return 'telebirr';
+  if (channel === 'cbe_bank' || channel === 'cbe_birr' || channel === 'abyssinia_bank') {
+    return 'bank_transfer';
+  }
+  return 'other';
+}
+
+export async function approvePaymentSubmission(input: {
+  submission: StudentPaymentSubmission;
+  reviewerUid: string;
+  reviewerName: string;
+  reviewerNote?: string;
+  staffEmails: string[];
+  existingContributionsCount?: number;
+}): Promise<{ contributionId: string; receiptNumber: string }> {
+  const { submission, reviewerUid } = input;
+  const reviewerName = sanitizeText(input.reviewerName, 120) || 'የንብረትና ሂሳብ ክፍል';
+  const reviewerNote = sanitizeText(
+    input.reviewerNote || '',
+    LIMITS.paymentSubmission.reviewerNoteMax
+  );
+  const staffEmails = Array.from(
+    new Set(
+      [BOOTSTRAPPED_ADMIN_EMAIL, ...(Array.isArray(input.staffEmails) ? input.staffEmails : [])]
+        .map((e) => sanitizeText(e, 160).toLowerCase())
+        .filter((e) => e.length >= 5)
+    )
+  ).slice(0, 10);
+
+  const seq = String((input.existingContributionsCount || 0) + 1).padStart(4, '0');
+  const tail = String(Date.now()).slice(-3);
+  const receiptNumber = `DTKM-REC-${seq}${tail}`;
+  const paidDate = new Date().toISOString().slice(0, 10);
+  const contribNotes = sanitizeText(
+    `Transaction ID: ${submission.transactionId}${reviewerNote ? ` · ${reviewerNote}` : ''}`,
+    LIMITS.contribution.notesMax
+  );
+
+  const cleanContrib = validateContributionPayload({
+    receiptNumber,
+    studentUid: submission.studentUid,
+    studentName: submission.studentName,
+    baptismalName: submission.baptismalName,
+    classLevel: submission.classLevel,
+    category: 'monthly_dues',
+    monthLabel: submission.monthLabelAm,
+    amountEtb: submission.amountEtb,
+    paymentMethod: mapChannelToContributionMethod(submission.paymentChannel),
+    paidDate,
+    notes: contribNotes,
+    recordedByName: reviewerName,
+    staffEmails,
+  });
+
+  const subRef = doc(db, 'paymentSubmissions', submission.id);
+  const lockRef = doc(db, 'paymentTransactionLocks', submission.txKey);
+  const contribRef = doc(collection(db, 'memberContributions'));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) {
+        throw new Error('የክፍያ ማስረጃው አልተገኘም።');
+      }
+      const curSub = subSnap.data() as Omit<StudentPaymentSubmission, 'id'>;
+      if (curSub.status !== 'pending') {
+        throw new Error('ይህ የክፍያ ማስረጃ ቀድሞውኑ ተገምግሟል።');
+      }
+
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        const lockData = lockSnap.data() as PaymentTransactionLock;
+        if (lockData.status === 'approved' || lockData.submissionId !== submission.id) {
+          throw new Error(
+            'ይህ Transaction ID አስቀድሞ በሌላ ክፍያ ላይ ተጠቅሟል፤ ስለዚህ ሊጸድቅ አይችልም።'
+          );
+        }
+        tx.update(lockRef, {
+          status: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(lockRef, {
+          txKey: submission.txKey,
+          submissionId: submission.id,
+          status: 'approved',
+          academicYear: submission.academicYear,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(contribRef, {
+        ...cleanContrib,
+        recordedByUid: reviewerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(subRef, {
+        status: 'approved',
+        reviewedByUid: reviewerUid,
+        reviewedByName: reviewerName,
+        reviewerNote,
+        contributionId: contribRef.id,
+        staffEmails,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Transaction ID') ||
+        error.message.includes('የክፍያ'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `paymentSubmissions/${submission.id}`);
+  }
+
+  try {
+    await createStudentAlert(reviewerUid, {
+      studentUid: submission.studentUid,
+      alertType: 'payment_approved',
+      title: 'የወርሐዊ ክፍያዎ ተረጋግጦ ጸድቋል ✓',
+      message: `ለ${submission.monthLabelAm} የከፈሉት ${submission.amountEtb.toLocaleString()} ብር (Transaction ID: ${submission.transactionId}) በአካውንታችን መግባቱ ተረጋግጦ ደረሰኝ (${receiptNumber}) ተዘጋጅቷል።${
+        reviewerNote ? ` ማስታወሻ፡ ${reviewerNote}` : ''
+      }`,
+      priority: 'normal',
+      senderDepartment: 'finance_property',
+      senderName: reviewerName,
+      relatedId: contribRef.id,
+      isRead: false,
+    });
+  } catch {
+    // Approval & receipt already committed atomically
+  }
+
+  return { contributionId: contribRef.id, receiptNumber };
+}
+
+export async function rejectPaymentSubmission(input: {
+  submission: StudentPaymentSubmission;
+  reviewerUid: string;
+  reviewerName: string;
+  reviewerNote: string;
+  staffEmails: string[];
+}): Promise<void> {
+  const { submission, reviewerUid } = input;
+  const reviewerName = sanitizeText(input.reviewerName, 120) || 'የንብረትና ሂሳብ ክፍል';
+  const reviewerNote = sanitizeText(
+    input.reviewerNote || 'ገንዘቡ አካውንት ውስጥ መግባቱ አልተረጋገጠም ወይም Screenshot ግልጽ አይደለም።',
+    LIMITS.paymentSubmission.reviewerNoteMax
+  );
+  const staffEmails = Array.from(
+    new Set(
+      [BOOTSTRAPPED_ADMIN_EMAIL, ...(Array.isArray(input.staffEmails) ? input.staffEmails : [])]
+        .map((e) => sanitizeText(e, 160).toLowerCase())
+        .filter((e) => e.length >= 5)
+    )
+  ).slice(0, 10);
+
+  const subRef = doc(db, 'paymentSubmissions', submission.id);
+  const lockRef = doc(db, 'paymentTransactionLocks', submission.txKey);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) {
+        throw new Error('የክፍያ ማስረጃው አልተገኘም።');
+      }
+      const curSub = subSnap.data() as Omit<StudentPaymentSubmission, 'id'>;
+      if (curSub.status !== 'pending') {
+        throw new Error('ይህ የክፍያ ማስረጃ ቀድሞውኑ ተገምግሟል።');
+      }
+
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        const lockData = lockSnap.data() as PaymentTransactionLock;
+        if (lockData.status === 'pending' && lockData.submissionId === submission.id) {
+          tx.delete(lockRef);
+        }
+      }
+
+      tx.update(subRef, {
+        status: 'rejected',
+        reviewedByUid: reviewerUid,
+        reviewedByName: reviewerName,
+        reviewerNote,
+        staffEmails,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('የክፍያ')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `paymentSubmissions/${submission.id}`);
+  }
+
+  try {
+    await createStudentAlert(reviewerUid, {
+      studentUid: submission.studentUid,
+      alertType: 'payment_rejected',
+      title: 'የክፍያ ማረጋገጫዎ ውድቅ ተደርጓል ⚠',
+      message: `ለ${submission.monthLabelAm} ያስገቡት ${submission.amountEtb.toLocaleString()} ብር (Transaction ID: ${submission.transactionId}) ክፍያ አልጸደቀም። ምክንያት፡ ${reviewerNote} እባክዎ ትክክለኛውን የክፍያ ማስረጃ በድጋሚ ያስገቡ።`,
+      priority: 'urgent',
+      senderDepartment: 'finance_property',
+      senderName: reviewerName,
+      relatedId: submission.id,
+      isRead: false,
+    });
+  } catch {
+    // Rejection already committed atomically
+  }
+}
+
 
 

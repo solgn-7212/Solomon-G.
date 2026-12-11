@@ -78,40 +78,40 @@ export function StudentSpiritualQaPanel({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header & Sub-switcher */}
-      <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Clean Header & Sub-switcher */}
+      <div className="pb-4 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-bold text-[#8B1E1E]">
-            ❖ መንፈሳዊ ጥያቄና መልስ (Spiritual Q&amp;A Desk) ❖
-          </p>
-          <h3 className="text-lg font-bold text-[#0B53A6] mt-0.5">
-            መንፈሳዊ ጥያቄዎችን ይጠይቁ፤ የታተሙ መልሶችን ያንብቡ
+          <h3 className="text-base sm:text-lg font-bold text-[#143A6B]">
+            መንፈሳዊ ጥያቄና መልስ
           </h3>
+          <p className="text-xs text-[#5C4E3D] mt-0.5">
+            መንፈሳዊ ጥያቄ ይጠይቁ ወይም የተመለሱ ጥያቄዎችን ያንብቡ።
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setViewMode('ask_mine')}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               viewMode === 'ask_mine'
                 ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                : 'bg-[#FAF7F0] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
             }`}
           >
-            ጥያቄ ጠይቅ / የእኔ ጥያቄዎች ({myQuestions.length})
+            ጥያቄዎቼ ({myQuestions.length})
           </button>
           <button
             type="button"
             onClick={() => setViewMode('faq')}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               viewMode === 'faq'
                 ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
-                : 'bg-[#FBF4E2] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
+                : 'bg-[#FAF7F0] text-[#3D3329] border-[#DFCFAF] hover:bg-[#F3E7C9]'
             }`}
           >
-            የተመለሱ ጥያቄዎች ማህደር (FAQ · {faqQuestions.length})
+            የተመለሱ ጥያቄዎች ({faqQuestions.length})
           </button>
         </div>
       </div>

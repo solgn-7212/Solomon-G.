@@ -17,7 +17,6 @@ import {
   LogOut,
   MessageCircleQuestion,
   Search,
-  Send,
   ShieldAlert,
   ShieldCheck,
   Trophy,
@@ -29,16 +28,11 @@ import {
   CLASS_LEVEL_LABELS,
   getSubjectLabel,
   normalizeClassLevel,
-  OFFICIAL_CLASS_CURRICULA,
-  SUBJECT_SUGGESTIONS,
   useClassCurricula,
 } from '../data/educationCurriculum';
 import { UI_COPY } from '../data/translations';
 import {
   loginTeacherWithPhone,
-  registerTeacherAccount,
-  resubmitRejectedTeacherAccount,
-  submitTeacherAccessRequest,
   toTeacherSession,
   updateTeacherOwnProfile,
 } from '../services/firestoreService';
@@ -66,7 +60,6 @@ import {
   StudentStudyMode,
   TeacherAccessRequest,
   TeacherAccount,
-  TeacherGender,
   TeacherRecord,
   TeacherSession,
   Teaching,
@@ -142,19 +135,6 @@ interface TeacherPortalProps {
   classSessionLogs?: ClassSessionLog[];
 }
 
-const OFFICIAL_SUBJECT_KEYS: AnnualSubjectKey[] = [
-  'doctrine',
-  'bible_study',
-  'church_history',
-  'geez',
-  'matthew_andemta',
-  'ethiopian_church_history',
-  'world_church_history',
-  'mysteries',
-  'john_andemta_1',
-  'john_andemta_2',
-];
-
 const ALL_CLASS_KEYS: ClassLevelKey[] = ['kedamay', 'kaelay', 'salsay', 'rabay'];
 
 export function TeacherPortal({
@@ -193,14 +173,6 @@ export function TeacherPortal({
   classSessionLogs = [],
 }: TeacherPortalProps) {
   const curricula = useClassCurricula();
-  const selectableSubjectKeys = useMemo(() => {
-    const fromCurricula = Array.from(
-      new Set(curricula.flatMap((c) => c.subjects.map((s) => s.key)))
-    );
-    return fromCurricula.length > 0
-      ? fromCurricula
-      : SUBJECT_SUGGESTIONS.map((s) => s.key);
-  }, [curricula]);
   const t = UI_COPY[lang];
   const [activeTab, setActiveTab] = useState<TeacherTab>('overview');
   const [examsSubTab, setExamsSubTab] = useState<ExamsSubTab>('online_exams');
@@ -215,34 +187,13 @@ export function TeacherPortal({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [uidCopied, setUidCopied] = useState(false);
 
-  // Phone-number Teacher Auth & Registration Form State
-  const [phoneAuthTab, setPhoneAuthTab] = useState<'login' | 'register'>('login');
+  // Dedicated Teacher Phone Login State
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [phoneAuthBusy, setPhoneAuthBusy] = useState(false);
   const [phoneAuthError, setPhoneAuthError] = useState<string | null>(null);
   const [checkedStatusAccount, setCheckedStatusAccount] = useState<TeacherAccount | null>(null);
-  const [resubmitMode, setResubmitMode] = useState(false);
-
-  const [regFirstName, setRegFirstName] = useState('');
-  const [regFatherName, setRegFatherName] = useState('');
-  const [regGrandfatherName, setRegGrandfatherName] = useState('');
-  const [regBaptismalName, setRegBaptismalName] = useState('');
-  const [regPhone, setRegPhone] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [regGender, setRegGender] = useState<TeacherGender>('male');
-  const [regAge, setRegAge] = useState('24');
-  const [regEducationLevel, setRegEducationLevel] = useState('');
-  const [regSpecialization, setRegSpecialization] = useState('');
-  const [regExperienceYears, setRegExperienceYears] = useState('1');
-  const [regPreviousChurch, setRegPreviousChurch] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regAddress, setRegAddress] = useState('');
-  const [regClasses, setRegClasses] = useState<ClassLevelKey[]>(['kedamay']);
-  const [regSubjects, setRegSubjects] = useState<AnnualSubjectKey[]>(['doctrine']);
-  const [regNotes, setRegNotes] = useState('');
 
   // Own profile editor state for phone-registered teachers
   const [profBaptismal, setProfBaptismal] = useState('');
@@ -256,24 +207,6 @@ export function TeacherPortal({
   const [profCurrPassword, setProfCurrPassword] = useState('');
   const [profNewPassword, setProfNewPassword] = useState('');
   const [profSaving, setProfSaving] = useState(false);
-
-  // Self-service Teacher Access Request Form State (Google users)
-  const [reqDisplayName, setReqDisplayName] = useState(user?.displayName || '');
-  const [reqBaptismalName, setReqBaptismalName] = useState('');
-  const [reqPhone, setReqPhone] = useState('');
-  const [reqSpecialization, setReqSpecialization] = useState('');
-  const [reqClasses, setReqClasses] = useState<ClassLevelKey[]>(['kedamay']);
-  const [reqSubjects, setReqSubjects] = useState<AnnualSubjectKey[]>(['doctrine']);
-  const [reqNote, setReqNote] = useState('');
-  const [reqSubmitting, setReqSubmitting] = useState(false);
-  const [reqError, setReqError] = useState<string | null>(null);
-  const [reqSuccess, setReqSuccess] = useState(false);
-
-  useEffect(() => {
-    if (user?.displayName) {
-      setReqDisplayName((prev) => prev || user.displayName || '');
-    }
-  }, [user?.displayName]);
 
   useEffect(() => {
     const src = teacherAccount || teacherSession;
@@ -326,26 +259,49 @@ export function TeacherPortal({
     return user;
   }, [hasGoogleTeacherAccess, user, isApprovedPhoneTeacher, teacherSession]);
 
+  const isScopedTeacher = !isBootstrapped;
+
   const assignedClassList: ClassLevelKey[] = useMemo(() => {
     if (isBootstrapped) return ALL_CLASS_KEYS;
+    const set = new Set<ClassLevelKey>();
     if (teacherProfile && teacherProfile.assignedClasses.length > 0) {
-      return teacherProfile.assignedClasses;
+      for (const c of teacherProfile.assignedClasses) set.add(c);
     }
     if (teacherSession && teacherSession.assignedClasses.length > 0) {
-      return teacherSession.assignedClasses;
+      for (const c of teacherSession.assignedClasses) set.add(c);
     }
-    return ALL_CLASS_KEYS;
-  }, [isBootstrapped, teacherProfile, teacherSession]);
+    if (effectiveUser?.uid) {
+      for (const cls of curricula) {
+        if (cls.subjects.some((s) => s.teacherUid === effectiveUser.uid)) {
+          set.add(cls.key);
+        }
+      }
+    }
+    return ALL_CLASS_KEYS.filter((k) => set.has(k));
+  }, [isBootstrapped, teacherProfile, teacherSession, curricula, effectiveUser?.uid]);
+
+  const assignedClassSet = useMemo(() => new Set(assignedClassList), [assignedClassList]);
+  const noClassAssigned = isScopedTeacher && assignedClassList.length === 0;
 
   const assignedSubjectList: AnnualSubjectKey[] = useMemo(() => {
+    const set = new Set<AnnualSubjectKey>();
     if (teacherProfile && teacherProfile.assignedSubjects.length > 0) {
-      return teacherProfile.assignedSubjects;
+      for (const s of teacherProfile.assignedSubjects) set.add(s);
     }
     if (teacherSession && teacherSession.assignedSubjects.length > 0) {
-      return teacherSession.assignedSubjects;
+      for (const s of teacherSession.assignedSubjects) set.add(s);
     }
-    return [];
-  }, [teacherProfile, teacherSession]);
+    if (effectiveUser?.uid) {
+      for (const cls of curricula) {
+        for (const s of cls.subjects) {
+          if (s.teacherUid === effectiveUser.uid) {
+            set.add(s.key);
+          }
+        }
+      }
+    }
+    return Array.from(set);
+  }, [teacherProfile, teacherSession, curricula, effectiveUser?.uid]);
 
   useEffect(() => {
     if (assignedClassList.length > 0 && !assignedClassList.includes(classScopeFilter)) {
@@ -353,15 +309,21 @@ export function TeacherPortal({
     }
   }, [assignedClassList, classScopeFilter]);
 
+  const scopedStudentDirectory = useMemo(() => {
+    if (!isScopedTeacher) return studentDirectory;
+    return studentDirectory.filter((s) => assignedClassSet.has(normalizeClassLevel(s.classLevel)));
+  }, [studentDirectory, isScopedTeacher, assignedClassSet]);
+
   const approvedStudentsInRoster = useMemo(() => {
-    return studentDirectory.filter((s) => s.status === 'approved');
-  }, [studentDirectory]);
+    return scopedStudentDirectory.filter((s) => s.status === 'approved');
+  }, [scopedStudentDirectory]);
 
   const scopedStudents = useMemo(() => {
+    if (noClassAssigned) return [];
     return approvedStudentsInRoster.filter((s) => {
       return normalizeClassLevel(s.classLevel) === classScopeFilter;
     });
-  }, [approvedStudentsInRoster, classScopeFilter]);
+  }, [noClassAssigned, approvedStudentsInRoster, classScopeFilter]);
 
   const filteredRosterStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -379,18 +341,104 @@ export function TeacherPortal({
     });
   }, [scopedStudents, studentSearch, studyModeFilter]);
 
-  const consecutiveAbsenceAlerts = useMemo(() => {
-    const assignedStudents = approvedStudentsInRoster.filter((s) =>
-      assignedClassList.includes(normalizeClassLevel(s.classLevel))
+  const scopedAttendance = useMemo(() => {
+    if (!isScopedTeacher) return teacherAttendance;
+    return teacherAttendance.filter((r) => assignedClassSet.has(normalizeClassLevel(r.classLevel)));
+  }, [teacherAttendance, isScopedTeacher, assignedClassSet]);
+
+  const scopedAbsenceRequests = useMemo(() => {
+    if (!isScopedTeacher) return absenceRequests;
+    return absenceRequests.filter((r) => assignedClassSet.has(normalizeClassLevel(r.classLevel)));
+  }, [absenceRequests, isScopedTeacher, assignedClassSet]);
+
+  const scopedClassSessionLogs = useMemo(() => {
+    if (!isScopedTeacher) return classSessionLogs;
+    return classSessionLogs.filter((l) => assignedClassSet.has(normalizeClassLevel(l.classLevel)));
+  }, [classSessionLogs, isScopedTeacher, assignedClassSet]);
+
+  const scopedDelegates = useMemo(() => {
+    if (!isScopedTeacher) return studentDelegates;
+    return studentDelegates.filter((d) => assignedClassSet.has(normalizeClassLevel(d.classLevel)));
+  }, [studentDelegates, isScopedTeacher, assignedClassSet]);
+
+  const scopedTimetables = useMemo(() => {
+    if (!isScopedTeacher) return classTimetables;
+    return classTimetables.filter((e) => assignedClassSet.has(normalizeClassLevel(e.classLevel)));
+  }, [classTimetables, isScopedTeacher, assignedClassSet]);
+
+  const scopedServiceRosters = useMemo(() => {
+    if (!isScopedTeacher) return serviceRosters;
+    return serviceRosters.filter(
+      (r) => r.classLevel !== 'all' && assignedClassSet.has(normalizeClassLevel(r.classLevel))
     );
-    return computeConsecutiveAbsences(teacherAttendance, assignedStudents, {
+  }, [serviceRosters, isScopedTeacher, assignedClassSet]);
+
+  const scopedTeachings = useMemo(() => {
+    if (!isScopedTeacher) return teachings;
+    return teachings.filter((item) => {
+      const lvl = item.classLevel || 'all';
+      return lvl !== 'all' && assignedClassSet.has(normalizeClassLevel(lvl));
+    });
+  }, [teachings, isScopedTeacher, assignedClassSet]);
+
+  const scopedExams = useMemo(() => {
+    if (!isScopedTeacher) return exams;
+    return exams.filter(
+      (ex) => ex.classLevel !== 'all' && assignedClassSet.has(normalizeClassLevel(ex.classLevel))
+    );
+  }, [exams, isScopedTeacher, assignedClassSet]);
+
+  const scopedExamIds = useMemo(() => new Set(scopedExams.map((e) => e.id)), [scopedExams]);
+
+  const scopedExamSubmissions = useMemo(() => {
+    if (!isScopedTeacher) return examSubmissions;
+    return examSubmissions.filter((sub) =>
+      sub.classLevel === 'all'
+        ? scopedExamIds.has(sub.examId)
+        : assignedClassSet.has(normalizeClassLevel(sub.classLevel))
+    );
+  }, [examSubmissions, isScopedTeacher, scopedExamIds, assignedClassSet]);
+
+  const scopedStudentResults = useMemo(() => {
+    if (!isScopedTeacher) return studentResults;
+    return studentResults.filter((r) => assignedClassSet.has(normalizeClassLevel(r.classLevel)));
+  }, [studentResults, isScopedTeacher, assignedClassSet]);
+
+  const scopedAssignments = useMemo(() => {
+    if (!isScopedTeacher) return assignments;
+    return assignments.filter(
+      (a) => a.classLevel !== 'all' && assignedClassSet.has(normalizeClassLevel(a.classLevel))
+    );
+  }, [assignments, isScopedTeacher, assignedClassSet]);
+
+  const scopedAssignmentSubmissions = useMemo(() => {
+    if (!isScopedTeacher) return assignmentSubmissions;
+    return assignmentSubmissions.filter((sub) =>
+      assignedClassSet.has(normalizeClassLevel(sub.classLevel))
+    );
+  }, [assignmentSubmissions, isScopedTeacher, assignedClassSet]);
+
+  const scopedSpiritualQuestions = useMemo(() => {
+    if (!isScopedTeacher) return spiritualQuestions;
+    return spiritualQuestions.filter((q) => assignedClassSet.has(normalizeClassLevel(q.classLevel)));
+  }, [spiritualQuestions, isScopedTeacher, assignedClassSet]);
+
+  const scopedTeacherNotifications = useMemo(() => {
+    if (!isScopedTeacher) return teacherNotifications;
+    return teacherNotifications.filter(
+      (n) => n.targetClassLevel !== 'all' && assignedClassSet.has(normalizeClassLevel(n.targetClassLevel))
+    );
+  }, [teacherNotifications, isScopedTeacher, assignedClassSet]);
+
+  const consecutiveAbsenceAlerts = useMemo(() => {
+    return computeConsecutiveAbsences(scopedAttendance, approvedStudentsInRoster, {
       minStreak: 2,
     });
-  }, [teacherAttendance, approvedStudentsInRoster, assignedClassList]);
+  }, [scopedAttendance, approvedStudentsInRoster]);
 
   const attendanceByStudentUid = useMemo(() => {
     const map = new Map<string, { present: number; late: number; absent: number; total: number }>();
-    for (const rec of teacherAttendance) {
+    for (const rec of scopedAttendance) {
       const prev = map.get(rec.studentUid) || { present: 0, late: 0, absent: 0, total: 0 };
       prev.total += 1;
       if (rec.status === 'present') prev.present += 1;
@@ -399,46 +447,46 @@ export function TeacherPortal({
       map.set(rec.studentUid, prev);
     }
     return map;
-  }, [teacherAttendance]);
+  }, [scopedAttendance]);
 
   const latestResultByStudentUid = useMemo(() => {
     const map = new Map<string, StudentAnnualResult>();
-    for (const res of studentResults) {
+    for (const res of scopedStudentResults) {
       const existing = map.get(res.studentUid);
       if (!existing || res.academicYear > existing.academicYear) {
         map.set(res.studentUid, res);
       }
     }
     return map;
-  }, [studentResults]);
+  }, [scopedStudentResults]);
 
   const pendingExamGradingCount = useMemo(
-    () => examSubmissions.filter((sub) => sub.status === 'submitted').length,
-    [examSubmissions]
+    () => scopedExamSubmissions.filter((sub) => sub.status === 'submitted').length,
+    [scopedExamSubmissions]
   );
 
   const ungradedAssignmentCount = useMemo(
-    () => assignmentSubmissions.filter((sub) => sub.status === 'submitted').length,
-    [assignmentSubmissions]
+    () => scopedAssignmentSubmissions.filter((sub) => sub.status === 'submitted').length,
+    [scopedAssignmentSubmissions]
   );
 
   const pendingGradingTotal = pendingExamGradingCount + ungradedAssignmentCount;
 
   const pendingQaCount = useMemo(
-    () => spiritualQuestions.filter((q) => q.status === 'pending').length,
-    [spiritualQuestions]
+    () => scopedSpiritualQuestions.filter((q) => q.status === 'pending').length,
+    [scopedSpiritualQuestions]
   );
 
   const openAssessmentsCount = useMemo(
     () =>
-      exams.filter((e) => e.status === 'published').length +
-      assignments.filter((a) => a.status === 'open').length,
-    [exams, assignments]
+      scopedExams.filter((e) => e.status === 'published').length +
+      scopedAssignments.filter((a) => a.status === 'open').length,
+    [scopedExams, scopedAssignments]
   );
 
   const classBreakdown = useMemo(() => {
     const total = Math.max(1, approvedStudentsInRoster.length);
-    return ALL_CLASS_KEYS.map((key) => {
+    return assignedClassList.map((key) => {
       const count = approvedStudentsInRoster.filter(
         (s) => normalizeClassLevel(s.classLevel) === key
       ).length;
@@ -448,7 +496,7 @@ export function TeacherPortal({
         label: CLASS_LEVEL_LABELS[key],
         count,
         pct,
-        isAssigned: assignedClassList.includes(key),
+        isAssigned: true,
       };
     });
   }, [approvedStudentsInRoster, assignedClassList]);
@@ -483,38 +531,6 @@ export function TeacherPortal({
     }
   };
 
-  const toggleReqClass = (cls: ClassLevelKey) => {
-    setReqClasses((prev) =>
-      prev.includes(cls)
-        ? prev.length > 1
-          ? prev.filter((c) => c !== cls)
-          : prev
-        : [...prev, cls]
-    );
-  };
-
-  const toggleReqSubject = (subj: AnnualSubjectKey) => {
-    setReqSubjects((prev) =>
-      prev.includes(subj) ? prev.filter((s) => s !== subj) : [...prev, subj]
-    );
-  };
-
-  const toggleRegClass = (cls: ClassLevelKey) => {
-    setRegClasses((prev) =>
-      prev.includes(cls)
-        ? prev.length > 1
-          ? prev.filter((c) => c !== cls)
-          : prev
-        : [...prev, cls]
-    );
-  };
-
-  const toggleRegSubject = (subj: AnnualSubjectKey) => {
-    setRegSubjects((prev) =>
-      prev.includes(subj) ? prev.filter((s) => s !== subj) : [...prev, subj]
-    );
-  };
-
   const handlePhoneLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPhoneAuthError(null);
@@ -529,104 +545,9 @@ export function TeacherPortal({
         onPendingTeacherAccount(account);
       } else {
         setCheckedStatusAccount(account);
-        if (account.status === 'rejected') {
-          setRegFirstName(account.firstName);
-          setRegFatherName(account.fatherName);
-          setRegGrandfatherName(account.grandfatherName);
-          setRegBaptismalName(account.baptismalName);
-          setRegPhone(account.phone);
-          setRegGender(account.gender);
-          setRegAge(String(account.age));
-          setRegEducationLevel(account.educationLevel);
-          setRegSpecialization(account.specialization);
-          setRegExperienceYears(String(account.experienceYears));
-          setRegPreviousChurch(account.previousServiceChurch);
-          setRegEmail(account.email);
-          setRegAddress(account.address);
-          setRegClasses(account.assignedClasses);
-          setRegSubjects(account.assignedSubjects);
-          setRegNotes(account.notes);
-        }
       }
     } catch (err) {
       setPhoneAuthError(err instanceof Error ? err.message : 'መግባት አልተቻለም።');
-    } finally {
-      setPhoneAuthBusy(false);
-    }
-  };
-
-  const handlePhoneRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPhoneAuthError(null);
-
-    if (regPassword.trim().length < 4) {
-      setPhoneAuthError('የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
-      return;
-    }
-    if (regPassword !== regConfirmPassword) {
-      setPhoneAuthError('የይለፍ ቃል እና ማረጋገጫው አልተመሳሰሉም።');
-      return;
-    }
-
-    setPhoneAuthBusy(true);
-    try {
-      const created = await registerTeacherAccount({
-        phone: regPhone,
-        password: regPassword,
-        firstName: regFirstName,
-        fatherName: regFatherName,
-        grandfatherName: regGrandfatherName,
-        baptismalName: regBaptismalName,
-        gender: regGender,
-        age: Number(regAge),
-        educationLevel: regEducationLevel,
-        specialization: regSpecialization,
-        experienceYears: Number(regExperienceYears || 0),
-        previousServiceChurch: regPreviousChurch,
-        email: regEmail,
-        address: regAddress,
-        assignedClasses: regClasses,
-        assignedSubjects: regSubjects,
-        notes: regNotes,
-      });
-      setCheckedStatusAccount(created);
-      setLoginPhone(regPhone);
-      setLoginPassword(regPassword);
-      onPendingTeacherAccount(created);
-    } catch (err) {
-      setPhoneAuthError(err instanceof Error ? err.message : 'ምዝገባው አልተሳካም።');
-    } finally {
-      setPhoneAuthBusy(false);
-    }
-  };
-
-  const handleResubmitRejected = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPhoneAuthError(null);
-    setPhoneAuthBusy(true);
-    try {
-      const updated = await resubmitRejectedTeacherAccount(loginPhone, loginPassword, {
-        firstName: regFirstName,
-        fatherName: regFatherName,
-        grandfatherName: regGrandfatherName,
-        baptismalName: regBaptismalName,
-        gender: regGender,
-        age: Number(regAge),
-        educationLevel: regEducationLevel,
-        specialization: regSpecialization,
-        experienceYears: Number(regExperienceYears || 0),
-        previousServiceChurch: regPreviousChurch,
-        email: regEmail,
-        address: regAddress,
-        assignedClasses: regClasses,
-        assignedSubjects: regSubjects,
-        notes: regNotes,
-      });
-      setResubmitMode(false);
-      setCheckedStatusAccount(updated);
-      onPendingTeacherAccount(updated);
-    } catch (err) {
-      setPhoneAuthError(err instanceof Error ? err.message : 'መረጃውን በድጋሚ መላክ አልተቻለም።');
     } finally {
       setPhoneAuthBusy(false);
     }
@@ -661,39 +582,14 @@ export function TeacherPortal({
     }
   };
 
-  const handleSubmitAccessRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !user.email) return;
-    setReqError(null);
-    setReqSubmitting(true);
-    try {
-      await submitTeacherAccessRequest({
-        uid: user.uid,
-        email: user.email,
-        displayName: reqDisplayName || user.displayName || user.email.split('@')[0],
-        baptismalName: reqBaptismalName,
-        phone: reqPhone,
-        specialization: reqSpecialization,
-        assignedClasses: reqClasses,
-        assignedSubjects: reqSubjects,
-        note: reqNote,
-      });
-      setReqSuccess(true);
-    } catch (err) {
-      setReqError(err instanceof Error ? err.message : 'ጥያቄውን መላክ አልተቻለም።');
-    } finally {
-      setReqSubmitting(false);
-    }
-  };
-
   if (authLoading && !isApprovedPhoneTeacher) {
     return (
       <div className="min-h-screen brana-desk flex items-center justify-center p-4 sm:p-8">
         <BranaBookFrame className="max-w-md w-full" spineClassName="w-4 sm:w-5" tickCount={3}>
           <div className="flex-1 brana-page p-6 sm:p-8">
             <div className="border border-[#DFCFAF] rounded-lg p-6 text-center bg-white space-y-2">
-              <p className="text-xs font-bold text-[#8B1E1E]">የመምህራን መድረክ</p>
-              <p className="text-sm text-[#4A3E31]">የመምህራን መድረክ በመጫን ላይ ነው...</p>
+              <p className="text-xs font-bold text-[#8B1E1E]">የመምህር መግቢያ</p>
+              <p className="text-sm text-[#4A3E31]">የመምህር መግቢያ በመጫን ላይ ነው...</p>
             </div>
           </div>
         </BranaBookFrame>
@@ -705,14 +601,14 @@ export function TeacherPortal({
     const displayedStatusAccount = checkedStatusAccount || pendingTeacherAccount;
     return (
       <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-4 sm:p-8">
-        <BranaBookFrame className="max-w-2xl w-full" spineClassName="w-4 sm:w-6" tickCount={5}>
+        <BranaBookFrame className="max-w-lg w-full" spineClassName="w-4 sm:w-6" tickCount={5}>
           <div className="flex-1 brana-page p-5 sm:p-8">
             <div className="border border-[#DFCFAF] rounded-lg p-5 sm:p-7 bg-white space-y-5 shadow-sm">
               <div className="flex items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
                 <button
                   type="button"
                   onClick={() => onNavigate('home')}
-                  className="text-xs font-medium text-[#5C4E3D] hover:text-[#143A6B] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="text-xs font-medium text-[#5C4E3D] hover:text-[#143A6B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>{t.admin.backToSite}</span>
@@ -724,29 +620,28 @@ export function TeacherPortal({
 
               <div className="space-y-2">
                 <p className="text-xs font-bold text-[#8B1E1E]">
-                  የሰንበት ት/ቤት የመምህራን አገልግሎት
+                  የትምህርት እና ሥልጠና ክፍል
                 </p>
                 <h1 className="text-xl sm:text-2xl font-bold text-[#143A6B] font-editorial flex items-center gap-2">
-                  <span>የመምህራን መድረክ መግቢያ እና ምዝገባ</span>
+                  <span>የመምህር መግቢያ</span>
                   <EthiopianCrossMark className="w-5 h-5 shrink-0" />
                 </h1>
                 <ManuscriptFiligreeDivider compact className="max-w-xs" />
                 <p className="text-xs sm:text-sm text-[#4A3E31] leading-relaxed">
-                  መምህራን በራሳቸው ስልክ ቁጥር እና የይለፍ ቃል በመመዝገብ (ወይም በGoogle መለያ) ወደ መድረኩ በመግባት
-                  ተማሪዎችን መከታተል፣ ተገኝነት መመዝገብ፣ ትምህርቶችንና ፈተናዎችን ማዘጋጀት ይችላሉ።
+                  በዋናው አስተዳዳሪ የተመደበልዎትን ስልክ ቁጥር እና የይለፍ ቃል በመጠቀም ወደ ተመደቡበት ክፍል ይግቡ።
                 </p>
               </div>
 
-              {displayedStatusAccount && !resubmitMode ? (
+              {displayedStatusAccount ? (
                 <div className="space-y-4">
                   {displayedStatusAccount.status === 'pending' && (
                     <div className="border border-amber-300 bg-amber-50/80 rounded-lg p-5 space-y-3">
-                      <div className="flex items-center gap-2 text-amber-900 font-bold text-base">
+                      <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
                         <Clock className="w-5 h-5 shrink-0" />
-                        <span>የመምህርነት ምዝገባዎ ተልኳል — የዋና አስተዳዳሪ ማጽደቂያ በመጠበቅ ላይ ነው</span>
+                        <span>መለያዎ የዋና አስተዳዳሪ ማረጋገጫ በመጠበቅ ላይ ነው</span>
                       </div>
                       <p className="text-xs text-[#4A3E31] leading-relaxed">
-                        ዋናው አስተዳዳሪ መረጃዎን ተመልክቶ ሲያጸድቀው ይህ ገጽ በራሱ የመምህራን መድረኩን ይከፍትልዎታል።
+                        ዋናው አስተዳዳሪ መለያዎንና ክፍልዎን ሲያጸድቅልዎ ወዲያውኑ መግባት ይችላሉ።
                       </p>
                       <div className="bg-white border border-amber-200 rounded-md p-3.5 text-xs space-y-1 text-[#4A3E31]">
                         <p>
@@ -759,15 +654,6 @@ export function TeacherPortal({
                           <strong>ስልክ ቁጥር፦</strong>{' '}
                           <span className="font-mono">{displayedStatusAccount.phone}</span>
                         </p>
-                        <p>
-                          <strong>የአገልግሎት መስክ፦</strong> {displayedStatusAccount.specialization}
-                        </p>
-                        <p>
-                          <strong>የተጠየቁ ክፍሎች፦</strong>{' '}
-                          {displayedStatusAccount.assignedClasses
-                            .map((c) => CLASS_LEVEL_LABELS[c])
-                            .join('፣ ')}
-                        </p>
                       </div>
                     </div>
                   )}
@@ -776,22 +662,16 @@ export function TeacherPortal({
                     <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] rounded-lg p-5 space-y-3">
                       <div className="flex items-center gap-2 text-[#8B1E1E] font-bold text-sm">
                         <ShieldAlert className="w-4 h-4 shrink-0" />
-                        <span>የመምህርነት ምዝገባዎ ተመላሽ ተደርጓል</span>
+                        <span>ይህ መለያ አልጸደቀም</span>
                       </div>
                       {displayedStatusAccount.rejectionReason && (
                         <p className="text-xs text-[#4A3E31] bg-white border border-[#8B1E1E]/20 rounded p-2.5">
                           <strong>ምክንያት፦</strong> {displayedStatusAccount.rejectionReason}
                         </p>
                       )}
-                      {loginPassword && (
-                        <button
-                          type="button"
-                          onClick={() => setResubmitMode(true)}
-                          className="px-4 py-2 text-xs font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] cursor-pointer"
-                        >
-                          መረጃዬን አስተካክዬ በድጋሚ ላክ
-                        </button>
-                      )}
+                      <p className="text-xs text-[#4A3E31]">
+                        እባክዎ ለማስተካከል የሰንበት ት/ቤቱን ዋና አስተዳዳሪ ያነጋግሩ።
+                      </p>
                     </div>
                   )}
 
@@ -811,443 +691,83 @@ export function TeacherPortal({
                     type="button"
                     onClick={() => {
                       setCheckedStatusAccount(null);
-                      setResubmitMode(false);
                       onClearPendingTeacherAccount();
                     }}
-                    className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#EDE6D6] cursor-pointer"
+                    className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#EDE6D6] cursor-pointer whitespace-nowrap"
                   >
-                    ወደ መግቢያ / ሌላ ስልክ ቁጥር ተመለስ
+                    ወደ መግቢያ ተመለስ
                   </button>
                 </div>
               ) : (
-                <>
-                  {!resubmitMode && (
-                    <div className="grid grid-cols-2 gap-2 p-1 bg-[#F4EFE4] border border-[#DFCFAF] rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhoneAuthError(null);
-                          setPhoneAuthTab('login');
-                        }}
-                        className={`py-2 px-3 text-xs sm:text-sm font-bold rounded-md transition-colors cursor-pointer ${
-                          phoneAuthTab === 'login'
-                            ? 'bg-[#143A6B] text-white shadow-xs'
-                            : 'text-[#52473A] hover:text-[#1A1612]'
-                        }`}
-                      >
-                        በስልክ ቁጥር ግባ
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhoneAuthError(null);
-                          setPhoneAuthTab('register');
-                        }}
-                        className={`py-2 px-3 text-xs sm:text-sm font-bold rounded-md transition-colors cursor-pointer ${
-                          phoneAuthTab === 'register'
-                            ? 'bg-[#8B1E1E] text-white shadow-xs'
-                            : 'text-[#52473A] hover:text-[#1A1612]'
-                        }`}
-                      >
-                        አዲስ መምህር ምዝገባ
-                      </button>
-                    </div>
-                  )}
-
+                <div className="space-y-4">
                   {phoneAuthError && (
                     <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-lg px-3.5 py-2.5 text-xs">
                       {phoneAuthError}
                     </div>
                   )}
 
-                  {phoneAuthTab === 'login' && !resubmitMode && (
-                    <div className="space-y-3.5">
-                      <form onSubmit={handlePhoneLogin} className="space-y-3.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የስልክ ቁጥር *
-                          </label>
-                          <input
-                            type="tel"
-                            required
-                            value={loginPhone}
-                            onChange={(e) => setLoginPhone(e.target.value)}
-                            placeholder="0911223344"
-                            className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የይለፍ ቃል *
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type={showLoginPassword ? 'text' : 'password'}
-                              required
-                              value={loginPassword}
-                              onChange={(e) => setLoginPassword(e.target.value)}
-                              placeholder="••••••••"
-                              className="flex-1 px-3 py-2.5 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowLoginPassword((prev) => !prev)}
-                              className="px-3 py-2.5 text-xs font-semibold bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg text-[#52473A] cursor-pointer"
-                            >
-                              {showLoginPassword ? 'ደብቅ' : 'አሳይ'}
-                            </button>
-                          </div>
-                        </div>
-
-                        <button
-                          type="submit"
-                          disabled={phoneAuthBusy}
-                          className="w-full px-5 py-2.5 text-sm font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          {phoneAuthBusy ? 'በማረጋገጥ ላይ...' : 'ወደ መምህራን መድረክ ግባ'}
-                        </button>
-                      </form>
-
-                      <PinResetRequestBox accountRole="teacher" defaultPhone={loginPhone} />
+                  <form onSubmit={handlePhoneLogin} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                        የስልክ ቁጥር *
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={loginPhone}
+                        onChange={(e) => setLoginPhone(e.target.value)}
+                        placeholder="0911223344"
+                        className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                      />
                     </div>
-                  )}
 
-                  {(phoneAuthTab === 'register' || resubmitMode) && (
-                    <form
-                      onSubmit={resubmitMode ? handleResubmitRejected : handlePhoneRegister}
-                      className="space-y-4"
-                    >
-                      {resubmitMode && (
-                        <div className="flex items-center justify-between bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg px-3 py-2 text-xs">
-                          <span className="font-semibold text-[#143A6B]">
-                            የተመላሽ መምህር መረጃ ማስተካከያ
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setResubmitMode(false)}
-                            className="text-[#8B1E1E] font-semibold hover:underline cursor-pointer"
-                          >
-                            ተመለስ
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            ስም *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={regFirstName}
-                            onChange={(e) => setRegFirstName(e.target.value)}
-                            placeholder="ዮሐንስ"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የአባት ስም *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={regFatherName}
-                            onChange={(e) => setRegFatherName(e.target.value)}
-                            placeholder="ተስፋዬ"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የአያት ስም
-                          </label>
-                          <input
-                            type="text"
-                            value={regGrandfatherName}
-                            onChange={(e) => setRegGrandfatherName(e.target.value)}
-                            placeholder="በላይ"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የክርስትና ስም
-                          </label>
-                          <input
-                            type="text"
-                            value={regBaptismalName}
-                            onChange={(e) => setRegBaptismalName(e.target.value)}
-                            placeholder="ገብረ ሚካኤል"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        {!resubmitMode && (
-                          <div>
-                            <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                              ስልክ ቁጥር *
-                            </label>
-                            <input
-                              type="tel"
-                              required
-                              value={regPhone}
-                              onChange={(e) => setRegPhone(e.target.value)}
-                              placeholder="0911223344"
-                              className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      {!resubmitMode && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                              የይለፍ ቃል (ቢያንስ 4 ፊደል/ቁጥር) *
-                            </label>
-                            <input
-                              type="password"
-                              required
-                              minLength={4}
-                              value={regPassword}
-                              onChange={(e) => setRegPassword(e.target.value)}
-                              placeholder="••••••"
-                              className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                              የይለፍ ቃል ማረጋገጫ *
-                            </label>
-                            <input
-                              type="password"
-                              required
-                              minLength={4}
-                              value={regConfirmPassword}
-                              onChange={(e) => setRegConfirmPassword(e.target.value)}
-                              placeholder="••••••"
-                              className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            ጾታ *
-                          </label>
-                          <select
-                            value={regGender}
-                            onChange={(e) => setRegGender(e.target.value as TeacherGender)}
-                            className="w-full px-2.5 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          >
-                            <option value="male">ወንድ</option>
-                            <option value="female">ሴት</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            ዕድሜ *
-                          </label>
-                          <input
-                            type="number"
-                            min={15}
-                            max={100}
-                            required
-                            value={regAge}
-                            onChange={(e) => setRegAge(e.target.value)}
-                            className="w-full px-2.5 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የትምህርት ደረጃ
-                          </label>
-                          <input
-                            type="text"
-                            value={regEducationLevel}
-                            onChange={(e) => setRegEducationLevel(e.target.value)}
-                            placeholder="ዲግሪ / ዲፕሎማ / መሪጌታ"
-                            className="w-full px-2.5 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የማስተማር ልምድ (ዓመት)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={80}
-                            value={regExperienceYears}
-                            onChange={(e) => setRegExperienceYears(e.target.value)}
-                            className="w-full px-2.5 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            የትምህርት / የአገልግሎት መስክ *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={regSpecialization}
-                            onChange={(e) => setRegSpecialization(e.target.value)}
-                            placeholder="ለምሳሌ፡ ነገረ ሃይማኖት እና ግእዝ"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            ቀድመው ያገለገሉበት ሰንበት ት/ቤት (ካለ)
-                          </label>
-                          <input
-                            type="text"
-                            value={regPreviousChurch}
-                            onChange={(e) => setRegPreviousChurch(e.target.value)}
-                            placeholder="የቤተ ክርስቲያን / ሰንበት ት/ቤት ስም"
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            ኢሜይል (አማራጭ)
-                          </label>
-                          <input
-                            type="email"
-                            value={regEmail}
-                            onChange={(e) => setRegEmail(e.target.value)}
-                            placeholder="teacher@example.com"
-                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                            መኖሪያ አድራሻ / ሰፈር (አማራጭ)
-                          </label>
-                          <input
-                            type="text"
-                            value={regAddress}
-                            onChange={(e) => setRegAddress(e.target.value)}
-                            placeholder="ደብረ ታቦር / ቀበሌ..."
-                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-[#1A1612] mb-1.5">
-                          የሚያስተምሯቸው ክፍሎች (ቢያንስ 1 ይምረጡ) *
-                        </label>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {OFFICIAL_CLASS_CURRICULA.map((c) => {
-                            const checked = regClasses.includes(c.key);
-                            return (
-                              <label
-                                key={c.key}
-                                className={`flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg border cursor-pointer ${
-                                  checked
-                                    ? 'bg-[#143A6B]/10 border-[#143A6B] text-[#143A6B] font-semibold'
-                                    : 'bg-[#FAF7F0] border-[#DFCFAF] text-[#52473A]'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleRegClass(c.key)}
-                                  className="accent-[#143A6B]"
-                                />
-                                <span className="truncate">{c.labelAm}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-[#1A1612] mb-1.5">
-                          የሚያስተምሯቸው የትምህርት ዓይነቶች
-                        </label>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                          {Array.from(new Set([...selectableSubjectKeys, ...regSubjects])).map((subj) => {
-                            const checked = regSubjects.includes(subj);
-                            return (
-                              <label
-                                key={subj}
-                                className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] rounded-md border cursor-pointer ${
-                                  checked
-                                    ? 'bg-[#FBF4E2] border-[#C9973E] text-[#1A1612] font-semibold'
-                                    : 'bg-white border-[#DFCFAF] text-[#52473A]'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleRegSubject(subj)}
-                                  className="accent-[#143A6B]"
-                                />
-                                <span className="truncate">{getSubjectLabel(subj)}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                          ስለ አገልግሎትዎ ተጨማሪ መረጃ (አማራጭ)
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={regNotes}
-                          onChange={(e) => setRegNotes(e.target.value)}
-                          placeholder="ተጨማሪ ማብራሪያ ወይም አገልግሎት ታሪክ..."
-                          className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                        የይለፍ ቃል *
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type={showLoginPassword ? 'text' : 'password'}
+                          required
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="flex-1 px-3 py-2.5 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((prev) => !prev)}
+                          className="px-3 py-2.5 text-xs font-semibold bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg text-[#52473A] cursor-pointer whitespace-nowrap"
+                        >
+                          {showLoginPassword ? 'ደብቅ' : 'አሳይ'}
+                        </button>
                       </div>
+                    </div>
 
-                      <button
-                        type="submit"
-                        disabled={phoneAuthBusy}
-                        className="w-full px-5 py-2.5 text-sm font-semibold bg-[#8B1E1E] text-white rounded-lg hover:bg-[#731818] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                      >
-                        <Send className="w-4 h-4" />
-                        <span>
-                          {phoneAuthBusy
-                            ? 'በመመዝገብ ላይ...'
-                            : resubmitMode
-                            ? 'መረጃዬን በድጋሚ ላክ'
-                            : 'የመምህርነት ምዝገባ ላክ'}
-                        </span>
-                      </button>
-                    </form>
-                  )}
+                    <button
+                      type="submit"
+                      disabled={phoneAuthBusy}
+                      className="w-full px-5 py-2.5 text-sm font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {phoneAuthBusy ? 'በማረጋገጥ ላይ...' : 'ግባ'}
+                    </button>
+                  </form>
+
+                  <PinResetRequestBox accountRole="teacher" defaultPhone={loginPhone} />
 
                   <div className="pt-3 border-t border-[#DFCFAF] space-y-2.5">
                     <p className="text-[11px] text-center text-[#706252]">
-                      ወይም በGoogle መለያ ለተመደቡ መምህራን እና አስተዳዳሪዎች
+                      በGoogle መለያ ለተመደቡ መምህራን እና አስተዳዳሪዎች
                     </p>
                     <button
                       type="button"
                       onClick={onGoogleSignIn}
-                      className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#FAF7F0] border border-[#DFCFAF] text-[#143A6B] rounded-lg hover:bg-[#F3E7C9] transition-colors cursor-pointer"
+                      className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#FAF7F0] border border-[#DFCFAF] text-[#143A6B] rounded-lg hover:bg-[#F3E7C9] transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      በGoogle መለያ (Teacher Sign-In) ግባ
+                      በGoogle መለያ ግባ
                     </button>
                   </div>
-                </>
+                </div>
               )}
             </div>
           </div>
@@ -1264,20 +784,20 @@ export function TeacherPortal({
             <div className="border border-[#DFCFAF] rounded-lg p-6 bg-white space-y-4 shadow-sm">
               <h1 className="text-xl font-bold text-[#8B1E1E]">የኢሜይል ማረጋገጫ ያስፈልጋል</h1>
               <p className="text-sm text-[#4A3E31]">
-                ወደ የመምህራን መድረክ ለመግባት የGoogle ኢሜይል አድራሻዎ ({user.email}) የተረጋገጠ መሆን አለበት።
+                ወደ የመምህር መለያዎ ለመግባት የGoogle ኢሜይል አድራሻዎ ({user.email}) የተረጋገጠ መሆን አለበት።
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => onNavigate('home')}
-                  className="px-4 py-2 text-xs font-semibold bg-white border border-[#DFCFAF] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold bg-white border border-[#DFCFAF] rounded-lg cursor-pointer whitespace-nowrap"
                 >
                   ወደ ዋና ገጽ ተመለስ
                 </button>
                 <button
                   type="button"
                   onClick={onSignOut}
-                  className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg cursor-pointer whitespace-nowrap"
                 >
                   ውጣ
                 </button>
@@ -1290,24 +810,23 @@ export function TeacherPortal({
   }
 
   if (user && !hasTeacherAccess) {
-    const isPending = teacherAccessRequest?.status === 'pending' || reqSuccess;
-    const isRejected = teacherAccessRequest?.status === 'rejected' && !reqSuccess;
+    const isPending = teacherAccessRequest?.status === 'pending';
 
     return (
       <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-4 sm:p-8">
-        <BranaBookFrame className="max-w-2xl w-full" spineClassName="w-4 sm:w-6" tickCount={5}>
+        <BranaBookFrame className="max-w-lg w-full" spineClassName="w-4 sm:w-6" tickCount={5}>
           <div className="flex-1 brana-page p-5 sm:p-8">
             <div className="border border-[#DFCFAF] rounded-lg p-5 sm:p-7 bg-white space-y-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
                 <button
                   type="button"
                   onClick={() => onNavigate('home')}
-                  className="text-xs font-medium text-[#5C4E3D] hover:text-[#143A6B] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="text-xs font-medium text-[#5C4E3D] hover:text-[#143A6B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>{t.admin.backToSite}</span>
                 </button>
-                <span className="text-xs font-bold text-[#8B1E1E]">የመምህራን መድረክ ፍቃድ</span>
+                <span className="text-xs font-bold text-[#8B1E1E]">የመምህር መግቢያ ፍቃድ</span>
               </div>
 
               {/* Account Identity Card */}
@@ -1319,7 +838,7 @@ export function TeacherPortal({
                 <button
                   type="button"
                   onClick={handleCopyUid}
-                  className="px-3 py-1.5 bg-white border border-[#DFCFAF] rounded-md text-[#143A6B] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F3E7C9] cursor-pointer"
+                  className="px-3 py-1.5 bg-white border border-[#DFCFAF] rounded-md text-[#143A6B] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F3E7C9] cursor-pointer whitespace-nowrap"
                 >
                   {uidCopied ? (
                     <>
@@ -1338,7 +857,7 @@ export function TeacherPortal({
               {isSuspendedTeacher ? (
                 <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] rounded-lg p-5 space-y-2">
                   <div className="flex items-center gap-2 text-[#8B1E1E] font-bold text-sm">
-                    <ShieldAlert className="w-4 h-4" />
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
                     <span>የመምህርነት መዳረሻዎ በጊዜያዊነት ታግዷል</span>
                   </div>
                   <p className="text-xs text-[#4A3E31] leading-relaxed">
@@ -1348,204 +867,39 @@ export function TeacherPortal({
                 </div>
               ) : isPending ? (
                 <div className="border border-amber-300 bg-amber-50/70 rounded-lg p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-amber-900 font-bold text-base">
-                    <Clock className="w-5 h-5" />
-                    <span>የመምህርነት መዳረሻ ጥያቄዎ ተልኳል — ማጽደቂያ በመጠበቅ ላይ ነው</span>
+                  <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
+                    <Clock className="w-5 h-5 shrink-0" />
+                    <span>የመምህርነት መለያዎ ማጽደቂያ በመጠበቅ ላይ ነው</span>
                   </div>
                   <p className="text-xs text-[#4A3E31] leading-relaxed">
-                    ዋናው አስተዳዳሪ ጥያቄዎን ተመልክቶ ሲያጸድቀው የመምህራን መድረኩ ወዲያውኑ ይከፈትልዎታል።
+                    ዋናው አስተዳዳሪ መለያዎን እና የሚያስተምሩትን ክፍል ሲያጸድቅልዎ ወዲያውኑ ይከፈትልዎታል።
                   </p>
-                  {teacherAccessRequest && (
-                    <div className="bg-white border border-amber-200 rounded-md p-3 text-xs space-y-1 text-[#4A3E31]">
-                      <p>
-                        <strong>ስም፦</strong> {teacherAccessRequest.displayName}
-                      </p>
-                      <p>
-                        <strong>የተጠየቁ ክፍሎች፦</strong>{' '}
-                        {teacherAccessRequest.assignedClasses
-                          .map((c) => CLASS_LEVEL_LABELS[c])
-                          .join('፣ ')}
-                      </p>
-                      {teacherAccessRequest.assignedSubjects.length > 0 && (
-                        <p>
-                          <strong>የትምህርት ዓይነቶች፦</strong>{' '}
-                          {teacherAccessRequest.assignedSubjects
-                            .map((s) => getSubjectLabel(s))
-                            .join('፣ ')}
-                        </p>
-                      )}
-                    </div>
-                  )}
                 </div>
               ) : (
-                <form onSubmit={handleSubmitAccessRequest} className="space-y-4">
-                  <div className="space-y-1">
-                    <h2 className="text-lg font-bold text-[#143A6B] font-editorial">
-                      የመምህርነት መዳረሻ መጠየቂያ ቅጽ
-                    </h2>
-                    <p className="text-xs text-[#52473A]">
-                      የሰንበት ት/ቤት መምህር ከሆኑ መረጃዎን ሞልተው ይላኩ፤ ዋናው አስተዳዳሪ ሲያጸድቅዎት መድረኩ
-                      ይከፈትልዎታል።
-                    </p>
+                <div className="border border-[#DFCFAF] bg-[#FAF7F0] rounded-lg p-5 space-y-2.5">
+                  <div className="flex items-center gap-2 text-[#143A6B] font-bold text-sm">
+                    <ShieldAlert className="w-4 h-4 shrink-0 text-[#8B1E1E]" />
+                    <span>ይህ መለያ ገና ክፍል አልተመደበለትም</span>
                   </div>
-
-                  {isRejected && (
-                    <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md px-3.5 py-2.5 text-xs">
-                      የቀድሞ ጥያቄዎ ውድቅ ተደርጓል። መረጃዎን አስተካክለው እንደገና መላክ ይችላሉ።
-                    </div>
-                  )}
-                  {reqError && (
-                    <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md px-3.5 py-2.5 text-xs">
-                      {reqError}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        ሙሉ ስም *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={reqDisplayName}
-                        onChange={(e) => setReqDisplayName(e.target.value)}
-                        placeholder="ለምሳሌ፡ መ/ር አበበ ከበደ"
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        የክርስትና ስም
-                      </label>
-                      <input
-                        type="text"
-                        value={reqBaptismalName}
-                        onChange={(e) => setReqBaptismalName(e.target.value)}
-                        placeholder="ለምሳሌ፡ ወልደ ሚካኤል"
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        ስልክ ቁጥር
-                      </label>
-                      <input
-                        type="tel"
-                        value={reqPhone}
-                        onChange={(e) => setReqPhone(e.target.value)}
-                        placeholder="09..."
-                        className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        የአገልግሎት / የትምህርት መስክ
-                      </label>
-                      <input
-                        type="text"
-                        value={reqSpecialization}
-                        onChange={(e) => setReqSpecialization(e.target.value)}
-                        placeholder="ለምሳሌ፡ ነገረ ሃይማኖት እና ግእዝ"
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1A1612] mb-1.5">
-                      የሚያስተምሯቸው ክፍሎች *
-                    </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {OFFICIAL_CLASS_CURRICULA.map((c) => {
-                        const checked = reqClasses.includes(c.key);
-                        return (
-                          <label
-                            key={c.key}
-                            className={`flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg border cursor-pointer ${
-                              checked
-                                ? 'bg-[#143A6B]/10 border-[#143A6B] text-[#143A6B] font-semibold'
-                                : 'bg-[#FAF7F0] border-[#DFCFAF] text-[#52473A]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleReqClass(c.key)}
-                              className="accent-[#143A6B]"
-                            />
-                            <span className="truncate">{c.labelAm}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1A1612] mb-1.5">
-                      የሚያስተምሯቸው የትምህርት ዓይነቶች
-                    </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {Array.from(new Set([...selectableSubjectKeys, ...reqSubjects])).map((subj) => {
-                        const checked = reqSubjects.includes(subj);
-                        return (
-                          <label
-                            key={subj}
-                            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] rounded-md border cursor-pointer ${
-                              checked
-                                ? 'bg-[#FBF4E2] border-[#C9973E] text-[#1A1612] font-semibold'
-                                : 'bg-white border-[#DFCFAF] text-[#52473A]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleReqSubject(subj)}
-                              className="accent-[#143A6B]"
-                            />
-                            <span className="truncate">{getSubjectLabel(subj)}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                      ለዋና አስተዳዳሪው መልእክት (አማራጭ)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={reqNote}
-                      onChange={(e) => setReqNote(e.target.value)}
-                      placeholder="ተጨማሪ ማብራሪያ ካለ እዚህ ይጻፉ..."
-                      className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={reqSubmitting}
-                    className="w-full px-5 py-2.5 text-sm font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>{reqSubmitting ? 'በመላክ ላይ...' : 'የመምህርነት መዳረሻ ጥያቄ ላክ'}</span>
-                  </button>
-                </form>
+                  <p className="text-xs text-[#4A3E31] leading-relaxed">
+                    የመምህር መለያና ክፍል የሚፈጠረው በዋናው አስተዳዳሪ በኩል (የአስተዳደር ገጽ → መምህራን እና የክፍል ምደባ)
+                    ብቻ ነው። ዋናው አስተዳዳሪ ይህን UID በመጠቀም ሲመድብዎ ወደ ክፍልዎ መግባት ይችላሉ።
+                  </p>
+                </div>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DFCFAF]">
                 <button
                   type="button"
                   onClick={() => onNavigate('home')}
-                  className="px-4 py-2 text-xs font-semibold bg-white border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#FAF7F0] cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold bg-white border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#FAF7F0] cursor-pointer whitespace-nowrap"
                 >
                   ወደ ዋና ገጽ ተመለስ
                 </button>
                 <button
                   type="button"
                   onClick={onSignOut}
-                  className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#EDE6D6] cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold bg-[#F6F1E6] border border-[#DFCFAF] rounded-lg text-[#1A1612] hover:bg-[#EDE6D6] cursor-pointer whitespace-nowrap"
                 >
                   {t.register.signOut}
                 </button>
@@ -1572,31 +926,31 @@ export function TeacherPortal({
       id: 'students',
       label: 'የክፍል ተማሪዎች',
       icon: <Users className="w-4 h-4" />,
-      count: scopedStudents.length,
+      count: approvedStudentsInRoster.length,
     },
     {
       id: 'attendance',
       label: 'ተገኝነት መዝጋቢ',
       icon: <ClipboardCheck className="w-4 h-4" />,
-      count: teacherAttendance.length,
+      count: scopedAttendance.length,
     },
     {
       id: 'timetable',
       label: 'ሳምንታዊ ሰዓት',
       icon: <Calendar className="w-4 h-4" />,
-      count: classTimetables.length,
+      count: scopedTimetables.length,
     },
     {
       id: 'lessons',
       label: 'መንፈሳዊ ትምህርቶች',
       icon: <BookOpen className="w-4 h-4" />,
-      count: teachings.length,
+      count: scopedTeachings.length,
     },
     {
       id: 'exams',
       label: 'ፈተና፣ ሥራ እና ውጤት',
       icon: <GraduationCap className="w-4 h-4" />,
-      count: exams.length + assignments.length,
+      count: scopedExams.length + scopedAssignments.length,
     },
     {
       id: 'qa_comms',
@@ -1638,7 +992,9 @@ export function TeacherPortal({
                 {t.brandShort}
               </p>
               <p className="text-[11px] text-amber-200/95 truncate mt-0.5">
-                የመምህራን መድረክ (Teacher Portal)
+                {noClassAssigned
+                  ? 'የመምህር ክፍል'
+                  : assignedClassList.map((c) => CLASS_LEVEL_LABELS[c].split(' ')[0]).join(' · ')}
               </p>
             </div>
           </div>
@@ -1734,7 +1090,7 @@ export function TeacherPortal({
                 onClick={() => selectTab('overview')}
                 className="text-[#706252] hover:text-[#143A6B] font-medium cursor-pointer"
               >
-                የመምህራን መድረክ
+                የመምህር ክፍል
               </button>
               <span className="text-[#B8A27A]">/</span>
               <span className="font-bold text-[#143A6B] truncate">{activeNav?.label}</span>
@@ -1781,8 +1137,21 @@ export function TeacherPortal({
                 </div>
               )}
 
+              {noClassAssigned && activeTab !== 'profile' ? (
+                <div className="bg-white border border-[#DFCFAF] rounded-xl p-8 text-center space-y-2.5">
+                  <ShieldAlert className="w-8 h-8 text-[#8B1E1E] mx-auto" />
+                  <h2 className="text-base font-bold text-[#143A6B]">
+                    እስካሁን የተመደበልዎት ክፍል የለም
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#52473A] max-w-md mx-auto leading-relaxed">
+                    የሚያስተምሩበትን ክፍል እና የትምህርት ዓይነት ዋናው አስተዳዳሪ በአስተዳደር ገጽ ሲመድብልዎ ተማሪዎችዎ እና
+                    የክፍሉ ሥራዎች እዚህ ይታያሉ።
+                  </p>
+                </div>
+              ) : null}
+
               {/* 1. TEACHER OVERVIEW */}
-              {activeTab === 'overview' && (
+              {activeTab === 'overview' && !noClassAssigned && (
                 <div className="space-y-6">
                   {/* Teacher Identity & Assigned Scope Banner */}
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1841,10 +1210,10 @@ export function TeacherPortal({
                         <Users className="w-4 h-4 text-[#143A6B]" />
                       </div>
                       <p className="text-2xl font-bold tabular-nums font-mono text-[#143A6B] mt-1.5">
-                        {scopedStudents.length.toLocaleString()}
+                        {approvedStudentsInRoster.length.toLocaleString()}
                       </p>
-                      <p className="text-[11px] text-[#706252] mt-1 tabular-nums">
-                        ከጠቅላላ {approvedStudentsInRoster.length} የጸደቁ ተማሪዎች
+                      <p className="text-[11px] text-[#706252] mt-1 truncate">
+                        {assignedClassList.map((c) => CLASS_LEVEL_LABELS[c].split(' ')[0]).join(' · ')}
                       </p>
                     </button>
 
@@ -1864,7 +1233,7 @@ export function TeacherPortal({
                         {openAssessmentsCount.toLocaleString()}
                       </p>
                       <p className="text-[11px] text-[#706252] mt-1 font-mono tabular-nums">
-                        {exams.length} ፈተናዎች · {assignments.length} የቤት ሥራዎች
+                        {scopedExams.length} ፈተናዎች · {scopedAssignments.length} የቤት ሥራዎች
                       </p>
                     </button>
 
@@ -1916,7 +1285,7 @@ export function TeacherPortal({
                         {pendingQaCount.toLocaleString()}
                       </p>
                       <p className="text-[11px] text-[#706252] mt-1 tabular-nums">
-                        ጠቅላላ {spiritualQuestions.length} መንፈሳዊ ጥያቄዎች
+                        ጠቅላላ {scopedSpiritualQuestions.length} መንፈሳዊ ጥያቄዎች
                       </p>
                     </button>
                   </div>
@@ -1978,7 +1347,7 @@ export function TeacherPortal({
                       <div className="flex items-center justify-between border-b border-[#DFCFAF] pb-3">
                         <h2 className="text-sm font-bold text-[#1A1612] flex items-center gap-2">
                           <Users className="w-4 h-4 text-[#143A6B]" />
-                          <span>የተማሪዎች ድልድል በየክፍሉ</span>
+                          <span>የተመደቡ ክፍሎች ተማሪዎች</span>
                         </h2>
                         <button
                           type="button"
@@ -1995,14 +1364,9 @@ export function TeacherPortal({
                             <div className="flex items-center justify-between text-xs">
                               <span className="font-semibold text-[#1A1612] inline-flex items-center gap-1.5">
                                 <span>{row.label}</span>
-                                {row.isAssigned && (
-                                  <span className="text-[10px] font-bold text-emerald-700">
-                                    ✓ የተመደበ
-                                  </span>
-                                )}
                               </span>
                               <span className="font-mono tabular-nums font-bold text-[#143A6B]">
-                                {row.count} ({row.pct}%)
+                                {row.count} ተማሪዎች
                               </span>
                             </div>
                             <div className="h-2.5 bg-[#F4EFE4] border border-[#DFCFAF]/60 rounded-full overflow-hidden">
@@ -2064,7 +1428,7 @@ export function TeacherPortal({
               )}
 
               {/* 2. NON-PII CLASS STUDENT ROSTER */}
-              {activeTab === 'students' && (
+              {activeTab === 'students' && !noClassAssigned && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#DFCFAF] pb-4">
                     <div>
@@ -2090,7 +1454,7 @@ export function TeacherPortal({
                     </div>
                   </div>
 
-                  {/* Class Filter Strip (Single class at a time) + Regular/Distance Filter */}
+                  {/* Class Filter Strip (only assigned class(es)) + Regular/Distance Filter */}
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {assignedClassList.map((cls) => {
@@ -2216,77 +1580,78 @@ export function TeacherPortal({
                                   <button
                                     type="button"
                                     disabled={downloadingReportUid === stu.studentUid}
-                                    onClick={async () => {
-                                      setDownloadingReportUid(stu.studentUid);
-                                      try {
-                                        const stuAtt = teacherAttendance.filter(
-                                          (r) => r.studentUid === stu.studentUid
-                                        );
-                                        await downloadStudentReportCardPdf({
-                                          studentUid: stu.studentUid,
-                                          studentName: stu.fullName,
-                                          baptismalName: stu.baptismalName,
-                                          classLevel: cls,
-                                          studyMode: stu.studyMode === 'distance' ? 'distance' : 'regular',
-                                          academicYear: res?.academicYear || '2019 ዓ.ም.',
-                                          result: res || null,
-                                          attendanceRecords: stuAtt,
-                                        });
-                                      } catch (err) {
-                                        setActionError(
-                                          err instanceof Error
-                                            ? err.message
-                                            : 'የPDF ሪፖርት ካርድ ማውረድ አልተቻለም።'
-                                        );
-                                      } finally {
-                                        setDownloadingReportUid(null);
-                                      }
-                                    }}
-                                    className="px-2.5 py-1 text-[11px] font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#143A6B] rounded hover:bg-[#F3E7C9] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Download className="w-3 h-3" />
-                                    <span>
-                                      {downloadingReportUid === stu.studentUid ? '...' : 'PDF ካርድ'}
-                                    </span>
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                                      onClick={async () => {
+                                        setDownloadingReportUid(stu.studentUid);
+                                        try {
+                                          const stuAtt = scopedAttendance.filter(
+                                            (r) => r.studentUid === stu.studentUid
+                                          );
+                                          await downloadStudentReportCardPdf({
+                                            studentUid: stu.studentUid,
+                                            studentName: stu.fullName,
+                                            baptismalName: stu.baptismalName,
+                                            classLevel: cls,
+                                            studyMode: stu.studyMode === 'distance' ? 'distance' : 'regular',
+                                            academicYear: res?.academicYear || '2019 ዓ.ም.',
+                                            result: res || null,
+                                            attendanceRecords: stuAtt,
+                                          });
+                                        } catch (err) {
+                                          setActionError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'የPDF ሪፖርት ካርድ ማውረድ አልተቻለም።'
+                                          );
+                                        } finally {
+                                          setDownloadingReportUid(null);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#143A6B] rounded hover:bg-[#F3E7C9] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>
+                                        {downloadingReportUid === stu.studentUid ? '...' : 'PDF ካርድ'}
+                                      </span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
-                  {effectiveUser && (
-                    <div className="pt-4 border-t border-[#DFCFAF]">
-                      <StudentDelegatesManager
-                        delegates={studentDelegates}
-                        studentDirectory={studentDirectory}
-                        assignerUid={effectiveUser.uid}
-                        assignerName={teacherDisplayName}
-                        allowedClasses={assignedClassList}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+                    {effectiveUser && (
+                      <div className="pt-4 border-t border-[#DFCFAF]">
+                        <StudentDelegatesManager
+                          delegates={scopedDelegates}
+                          studentDirectory={scopedStudentDirectory}
+                          assignerUid={effectiveUser.uid}
+                          assignerName={teacherDisplayName}
+                          allowedClasses={assignedClassList}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* 3. ATTENDANCE RECORDER */}
-              {activeTab === 'attendance' && effectiveUser && (
+              {activeTab === 'attendance' && !noClassAssigned && effectiveUser && (
                 <div className="space-y-4">
                   <ConsecutiveAbsenceAlertCard alerts={consecutiveAbsenceAlerts} />
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                     <DepartmentAttendancePanel
                       dept="education_training"
                       user={effectiveUser}
-                      isSuperAdmin={hasGoogleTeacherAccess}
-                      studentDirectory={studentDirectory}
+                      isSuperAdmin={isBootstrapped}
+                      studentDirectory={scopedStudentDirectory}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
                     />
                   </div>
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                     <StaffAbsenceRequestsPanel
-                      requests={absenceRequests}
+                      requests={scopedAbsenceRequests}
                       reviewerUid={effectiveUser.uid}
                       reviewerName={teacherDisplayName}
                       staffEmails={
@@ -2295,12 +1660,12 @@ export function TeacherPortal({
                           : [BOOTSTRAPPED_ADMIN_EMAIL]
                       }
                       allowedClasses={assignedClassList}
-                      canDelete={hasGoogleTeacherAccess}
+                      canDelete={isBootstrapped}
                     />
                   </div>
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                     <ClassSessionLogsPanel
-                      logs={classSessionLogs}
+                      logs={scopedClassSessionLogs}
                       reviewerUid={effectiveUser.uid}
                       reviewerName={teacherDisplayName}
                       staffEmails={
@@ -2309,18 +1674,18 @@ export function TeacherPortal({
                           : [BOOTSTRAPPED_ADMIN_EMAIL]
                       }
                       allowedClasses={assignedClassList}
-                      canDelete={hasGoogleTeacherAccess}
+                      canDelete={isBootstrapped}
                     />
                   </div>
                 </div>
               )}
 
               {/* 3b. WEEKLY CLASS TIMETABLE & SERVICE ROSTER */}
-              {activeTab === 'timetable' && effectiveUser && (
+              {activeTab === 'timetable' && !noClassAssigned && effectiveUser && (
                 <div className="space-y-4">
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                     <ClassTimetableSection
-                      entries={classTimetables}
+                      entries={scopedTimetables}
                       canEdit
                       authorUid={effectiveUser.uid}
                       authorName={teacherDisplayName}
@@ -2338,24 +1703,25 @@ export function TeacherPortal({
                   </div>
                   <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                     <ServiceRosterSection
-                      rosters={serviceRosters}
+                      rosters={scopedServiceRosters}
                       canEdit
                       authorId={effectiveUser.uid}
                       authorName={teacherDisplayName}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
                     />
                   </div>
                 </div>
               )}
 
               {/* 4. LESSONS */}
-              {activeTab === 'lessons' && (
+              {activeTab === 'lessons' && !noClassAssigned && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6 space-y-5">
                   <div className="border-b border-[#DFCFAF] pb-4">
                     <h2 className="text-lg font-bold text-[#143A6B]">
                       መንፈሳዊ ትምህርቶች
                     </h2>
                     <p className="text-xs text-[#52473A] mt-0.5">
-                      ለተማሪዎች መንፈሳዊ ትምህርቶችን በየክፍሉ ያዘጋጁ እና ያትሙ።
+                      ለተመደበልዎት ክፍል መንፈሳዊ ትምህርቶችን ያዘጋጁ እና ያትሙ።
                     </p>
                   </div>
 
@@ -2363,8 +1729,15 @@ export function TeacherPortal({
                     <AdminTeachingsSection
                       lang={lang}
                       user={effectiveUser}
-                      teachings={teachings}
-                      exams={exams}
+                      teachings={scopedTeachings}
+                      exams={scopedExams}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
+                      allowedSubjects={
+                        isBootstrapped || assignedSubjectList.length === 0
+                          ? undefined
+                          : assignedSubjectList
+                      }
+                      hideCurriculumEditor={isScopedTeacher}
                       onNotice={(msg) => {
                         setActionError(null);
                         setActionNotice(msg);
@@ -2379,7 +1752,7 @@ export function TeacherPortal({
               )}
 
               {/* 5. EXAMS, ASSIGNMENTS & ANNUAL GRADEBOOK */}
-              {activeTab === 'exams' && (
+              {activeTab === 'exams' && !noClassAssigned && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#DFCFAF] pb-4">
                     <div>
@@ -2413,7 +1786,7 @@ export function TeacherPortal({
                         <GraduationCap className="w-3.5 h-3.5" />
                         <span>ኦንላይን ፈተና እና የዓመቱ ውጤት</span>
                         <span className="font-mono text-[11px] tabular-nums opacity-80">
-                          {exams.length}
+                          {scopedExams.length}
                         </span>
                       </button>
 
@@ -2434,7 +1807,7 @@ export function TeacherPortal({
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>የቃል ፈተና እና የቤት ሥራ</span>
                         <span className="font-mono text-[11px] tabular-nums opacity-80">
-                          {assignments.length}
+                          {scopedAssignments.length}
                         </span>
                       </button>
 
@@ -2462,17 +1835,24 @@ export function TeacherPortal({
                     <EducationExamManager
                       user={effectiveUser}
                       isBootstrapped={hasGoogleTeacherAccess}
-                      studentDirectory={studentDirectory}
+                      studentDirectory={scopedStudentDirectory}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
+                      allowedSubjects={
+                        isBootstrapped || assignedSubjectList.length === 0
+                          ? undefined
+                          : assignedSubjectList
+                      }
                     />
                   )}
 
                   {examsSubTab === 'assignments' && effectiveUser && (
                     <AdminAssignmentsSection
                       user={effectiveUser}
-                      assignments={assignments}
-                      submissions={assignmentSubmissions}
+                      assignments={scopedAssignments}
+                      submissions={scopedAssignmentSubmissions}
                       studentAccounts={[]}
-                      studentDirectory={studentDirectory}
+                      studentDirectory={scopedStudentDirectory}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
                       onNotice={(msg) => {
                         setActionError(null);
                         setActionNotice(msg);
@@ -2486,8 +1866,8 @@ export function TeacherPortal({
 
                   {examsSubTab === 'rank_marksheet' && (
                     <ClassRankMarksheet
-                      results={studentResults}
-                      students={studentDirectory}
+                      results={scopedStudentResults}
+                      students={scopedStudentDirectory}
                       allowedClasses={assignedClassList}
                       preparedBy={teacherDisplayName}
                     />
@@ -2496,7 +1876,7 @@ export function TeacherPortal({
               )}
 
               {/* 6. SPIRITUAL Q&A DESK & STUDENT NOTIFICATIONS */}
-              {activeTab === 'qa_comms' && (
+              {activeTab === 'qa_comms' && !noClassAssigned && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#DFCFAF] pb-4">
                     <div>
@@ -2504,7 +1884,7 @@ export function TeacherPortal({
                         መንፈሳዊ ጥያቄና መልስ እና የክፍል መልእክቶች
                       </h2>
                       <p className="text-xs text-[#52473A] mt-0.5">
-                        ከተማሪዎች የሚቀርቡ መንፈሳዊ ጥያቄዎችን ይመልሱ እና ለተማሪዎች የመምህር ማሳሰቢያዎችን ይላኩ።
+                        ከክፍልዎ ተማሪዎች የሚቀርቡ መንፈሳዊ ጥያቄዎችን ይመልሱ እና ለክፍልዎ ተማሪዎች ማሳሰቢያዎችን ይላኩ።
                       </p>
                     </div>
 
@@ -2551,7 +1931,7 @@ export function TeacherPortal({
                         <Bell className="w-3.5 h-3.5" />
                         <span>ለተማሪዎች መልእክት ላክ</span>
                         <span className="font-mono text-[11px] tabular-nums opacity-80">
-                          {teacherNotifications.length}
+                          {scopedTeacherNotifications.length}
                         </span>
                       </button>
                     </div>
@@ -2560,7 +1940,7 @@ export function TeacherPortal({
                   {qaCommsSubTab === 'qa' && effectiveUser && (
                     <AdminSpiritualQaSection
                       user={effectiveUser}
-                      questions={spiritualQuestions}
+                      questions={scopedSpiritualQuestions}
                       onNotice={(msg) => {
                         setActionError(null);
                         setActionNotice(msg);
@@ -2577,9 +1957,10 @@ export function TeacherPortal({
                       senderUid={effectiveUser.uid}
                       senderDepartment="teacher"
                       senderName={teacherDisplayName}
-                      notifications={teacherNotifications}
+                      notifications={scopedTeacherNotifications}
+                      allowedClasses={isBootstrapped ? undefined : assignedClassList}
                       heading="ለተማሪዎች የመምህር ማሳሰቢያ መላኪያ"
-                      subtitle="የክፍል ትምህርት ማሳሰቢያዎችን፣ የፈተና መመሪያዎችን እና የቤት ሥራ መልእክቶችን ወደ ተማሪዎች ፖርታል ይላኩ።"
+                      subtitle="የክፍል ትምህርት ማሳሰቢያዎችን፣ የፈተና መመሪያዎችን እና የቤት ሥራ መልእክቶችን ወደ ክፍልዎ ተማሪዎች ይላኩ።"
                       onNotice={(msg) => {
                         setActionError(null);
                         setActionNotice(msg);

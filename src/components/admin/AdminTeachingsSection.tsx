@@ -49,6 +49,9 @@ interface AdminTeachingsSectionProps {
   exams?: Exam[];
   teachers?: TeacherRecord[];
   teacherAccounts?: TeacherAccount[];
+  allowedClasses?: ClassLevelKey[];
+  allowedSubjects?: AnnualSubjectKey[];
+  hideCurriculumEditor?: boolean;
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -83,13 +86,35 @@ export function AdminTeachingsSection({
   exams = [],
   teachers = [],
   teacherAccounts = [],
+  allowedClasses,
+  allowedSubjects,
+  hideCurriculumEditor = false,
   onNotice,
   onError,
 }: AdminTeachingsSectionProps) {
   const t = UI_COPY[lang];
   const curricula = useClassCurricula();
 
-  const [filterClass, setFilterClass] = useState<'all' | ClassLevelKey>('all');
+  const visibleCurricula = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return curricula;
+    return curricula.filter((c) => allowedClasses.includes(c.key));
+  }, [curricula, allowedClasses]);
+
+  const isClassRestricted = Boolean(allowedClasses && allowedClasses.length > 0);
+
+  const scopedTeachingsInput = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return teachings;
+    const allowedSet = new Set(allowedClasses);
+    return teachings.filter((item) => {
+      const lvl = item.classLevel || 'all';
+      if (lvl === 'all') return false;
+      return allowedSet.has(normalizeClassLevel(lvl));
+    });
+  }, [teachings, allowedClasses]);
+
+  const [filterClass, setFilterClass] = useState<'all' | ClassLevelKey>(() =>
+    allowedClasses && allowedClasses.length === 1 ? allowedClasses[0] : 'all'
+  );
   const [filterSubject, setFilterSubject] = useState<'all' | AnnualSubjectKey>('all');
   const [filterStatus, setFilterStatus] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,7 +129,9 @@ export function AdminTeachingsSection({
   const [summaryAm, setSummaryAm] = useState('');
   const [bodyAm, setBodyAm] = useState('');
   const [category, setCategory] = useState<TeachingCategory>('doctrine');
-  const [classLevel, setClassLevel] = useState<ExamClassLevel>('kedamay');
+  const [classLevel, setClassLevel] = useState<ExamClassLevel>(() =>
+    allowedClasses && allowedClasses.length > 0 ? allowedClasses[0] : 'kedamay'
+  );
   const [subject, setSubject] = useState<AnnualSubjectKey>('doctrine');
   const [lessonOrder, setLessonOrder] = useState<number>(1);
   const [status, setStatus] = useState<TeachingStatus>('published');
@@ -119,6 +146,15 @@ export function AdminTeachingsSection({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [previewTeaching, setPreviewTeaching] = useState<Teaching | null>(null);
 
+  useEffect(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return;
+    if (allowedClasses.length === 1) {
+      if (filterClass !== allowedClasses[0]) setFilterClass(allowedClasses[0]);
+    } else if (filterClass !== 'all' && !allowedClasses.includes(filterClass)) {
+      setFilterClass(allowedClasses[0]);
+    }
+  }, [allowedClasses, filterClass]);
+
   const classCounts = useMemo(() => {
     const counts: Record<ClassLevelKey, number> = {
       kedamay: 0,
@@ -126,31 +162,38 @@ export function AdminTeachingsSection({
       salsay: 0,
       rabay: 0,
     };
-    for (const item of teachings) {
+    for (const item of scopedTeachingsInput) {
       const lvl = item.classLevel || 'all';
       if (lvl === 'all') continue;
       const normalized = normalizeClassLevel(lvl);
       counts[normalized] = (counts[normalized] || 0) + 1;
     }
     return counts;
-  }, [teachings]);
+  }, [scopedTeachingsInput]);
 
   const availableSubjectsForFilter = useMemo(() => {
-    if (filterClass !== 'all') {
-      return curricula.find((c) => c.key === filterClass)?.subjects || [];
+    const baseList =
+      filterClass !== 'all'
+        ? visibleCurricula.find((c) => c.key === filterClass)?.subjects || []
+        : (() => {
+            const seen = new Set<AnnualSubjectKey>();
+            const list: { key: AnnualSubjectKey; labelAm: string }[] = [];
+            for (const cls of visibleCurricula) {
+              for (const subj of cls.subjects) {
+                if (!seen.has(subj.key)) {
+                  seen.add(subj.key);
+                  list.push({ key: subj.key, labelAm: subj.labelAm });
+                }
+              }
+            }
+            return list;
+          })();
+    if (allowedSubjects && allowedSubjects.length > 0) {
+      const matched = baseList.filter((s) => allowedSubjects.includes(s.key));
+      if (matched.length > 0) return matched;
     }
-    const seen = new Set<AnnualSubjectKey>();
-    const list: { key: AnnualSubjectKey; labelAm: string }[] = [];
-    for (const cls of curricula) {
-      for (const subj of cls.subjects) {
-        if (!seen.has(subj.key)) {
-          seen.add(subj.key);
-          list.push({ key: subj.key, labelAm: subj.labelAm });
-        }
-      }
-    }
-    return list;
-  }, [curricula, filterClass]);
+    return baseList;
+  }, [visibleCurricula, filterClass, allowedSubjects]);
 
   // Reset subject filter if switching class makes it irrelevant
   useEffect(() => {
@@ -170,7 +213,7 @@ export function AdminTeachingsSection({
 
   const filteredTeachings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return teachings
+    return scopedTeachingsInput
       .filter((item) => {
         if (filterClass !== 'all') {
           const lvl = item.classLevel || 'all';
@@ -203,7 +246,7 @@ export function AdminTeachingsSection({
         if (clsDiff !== 0) return clsDiff;
         return (a.lessonOrder ?? 9999) - (b.lessonOrder ?? 9999);
       });
-  }, [teachings, filterClass, filterSubject, filterStatus, searchQuery, t.teachings]);
+  }, [scopedTeachingsInput, filterClass, filterSubject, filterStatus, searchQuery, t.teachings]);
 
   // Group filtered teachings by (Class · Subject/Course) so 100+ lessons stay compact & scannable
   const courseGroups = useMemo<CourseGroup[]>(() => {
@@ -298,20 +341,24 @@ export function AdminTeachingsSection({
   );
 
   const hasActiveFilter =
-    filterClass !== 'all' ||
+    (!isClassRestricted && filterClass !== 'all') ||
+    (isClassRestricted &&
+      allowedClasses &&
+      allowedClasses.length > 1 &&
+      filterClass !== 'all') ||
     filterSubject !== 'all' ||
     filterStatus !== 'all' ||
     searchQuery.trim().length > 0;
 
   const resetFilters = () => {
-    setFilterClass('all');
+    setFilterClass(allowedClasses && allowedClasses.length === 1 ? allowedClasses[0] : 'all');
     setFilterSubject('all');
     setFilterStatus('all');
     setSearchQuery('');
   };
 
   const computeNextLessonOrder = (targetCls: ExamClassLevel, targetSubj: AnnualSubjectKey) => {
-    const matching = teachings.filter(
+    const matching = scopedTeachingsInput.filter(
       (item) =>
         (item.classLevel || 'all') === targetCls &&
         (item.subject || '') === targetSubj
@@ -328,8 +375,10 @@ export function AdminTeachingsSection({
     setTitleAm('');
     setSummaryAm('');
     setBodyAm('');
+    const fallbackAllowedClass: ExamClassLevel =
+      allowedClasses && allowedClasses.length > 0 ? allowedClasses[0] : 'kedamay';
     const targetClass: ExamClassLevel =
-      presetClass ?? (filterClass !== 'all' ? filterClass : 'kedamay');
+      presetClass ?? (filterClass !== 'all' ? filterClass : fallbackAllowedClass);
     const classSubjects = getSubjectsForClass(targetClass);
     const validPresetSubject = presetSubject || undefined;
     const filterSubj =
@@ -454,7 +503,7 @@ export function AdminTeachingsSection({
         <div>
           <h2 className="text-xl font-bold text-[#0B53A6]">መንፈሳዊ ትምህርቶች</h2>
           <p className="text-xs text-[#5C4E3D] mt-0.5 tabular-nums">
-            ጠቅላላ {teachings.length} ትምህርቶች · {courseGroups.length} ኮርሶች
+            ጠቅላላ {scopedTeachingsInput.length} ትምህርቶች · {courseGroups.length} ኮርሶች
             {hasActiveFilter ? ` · የተገኙ ${filteredTeachings.length}` : ''}
           </p>
         </div>
@@ -469,34 +518,40 @@ export function AdminTeachingsSection({
         </button>
       </div>
 
-      {/* Admin Class Subject Manager (defines what each class studies) */}
-      <AdminClassCurriculumCard
-        user={user}
-        initialClass={filterClass === 'all' ? 'kedamay' : filterClass}
-        defaultExpanded
-        teachers={teachers}
-        teacherAccounts={teacherAccounts}
-        onNotice={onNotice}
-        onError={onError}
-      />
+      {/* Admin Class Subject Manager (hidden for assigned teachers so school-wide curriculum stays Admin-only) */}
+      {!hideCurriculumEditor && !isClassRestricted && (
+        <AdminClassCurriculumCard
+          user={user}
+          initialClass={filterClass === 'all' ? 'kedamay' : filterClass}
+          defaultExpanded
+          teachers={teachers}
+          teacherAccounts={teacherAccounts}
+          onNotice={onNotice}
+          onError={onError}
+        />
+      )}
 
       {/* Filter & Organization Toolbar */}
       <div className="space-y-2.5 bg-[#FBF4E2]/70 border border-[#DFCFAF] rounded-lg p-3">
         {/* Row 1: Class Filter Tabs + View Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFilterClass('all')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                filterClass === 'all'
-                  ? 'bg-[#0B53A6] text-white'
-                  : 'bg-[#FFFDF7] border border-[#D4C29E] text-[#1F1915] hover:bg-[#F3E7C9]'
-              }`}
-            >
-              ሁሉም ክፍሎች ({teachings.length})
-            </button>
-            {curricula.map((cls) => {
+            {(!isClassRestricted || (allowedClasses && allowedClasses.length > 1)) && (
+              <button
+                type="button"
+                onClick={() => setFilterClass('all')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                  filterClass === 'all'
+                    ? 'bg-[#0B53A6] text-white'
+                    : 'bg-[#FFFDF7] border border-[#D4C29E] text-[#1F1915] hover:bg-[#F3E7C9]'
+                }`}
+              >
+                {isClassRestricted
+                  ? `የተመደቡ ክፍሎች (${scopedTeachingsInput.length})`
+                  : `ሁሉም ክፍሎች (${scopedTeachingsInput.length})`}
+              </button>
+            )}
+            {visibleCurricula.map((cls) => {
               const count = classCounts[cls.key] || 0;
               const isActive = filterClass === cls.key;
               const isEmpty = count === 0;
@@ -673,11 +728,12 @@ export function AdminTeachingsSection({
                 }}
                 className="w-full px-3 py-2 text-sm border border-[#D4C29E] rounded-md bg-[#FFFDF7] text-[#1F1915]"
               >
-                <option value="kedamay">{CLASS_LEVEL_LABELS.kedamay}</option>
-                <option value="kaelay">{CLASS_LEVEL_LABELS.kaelay}</option>
-                <option value="salsay">{CLASS_LEVEL_LABELS.salsay}</option>
-                <option value="rabay">{CLASS_LEVEL_LABELS.rabay}</option>
-                <option value="all">{CLASS_LEVEL_LABELS.all}</option>
+                {visibleCurricula.map((cls) => (
+                  <option key={cls.key} value={cls.key}>
+                    {cls.labelAm}
+                  </option>
+                ))}
+                {!isClassRestricted && <option value="all">{CLASS_LEVEL_LABELS.all}</option>}
               </select>
             </div>
             <div>

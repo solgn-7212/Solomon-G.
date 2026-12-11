@@ -174,6 +174,7 @@ export function StudentAttendanceHeatmap({
   const [departmentFilter, setDepartmentFilter] = useState<'all' | OfficialDepartment>('all');
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [focusedMonthKey, setFocusedMonthKey] = useState<string | null>(null);
+  const [showAllCalendarMonths, setShowAllCalendarMonths] = useState(false);
 
   // Keep selectedStartYear valid when records load asynchronously
   useEffect(() => {
@@ -339,28 +340,27 @@ export function StudentAttendanceHeatmap({
     [academicMonths, focusedMonthKey]
   );
 
+  const visibleCalendarMonths = useMemo(() => {
+    if (metrics.total === 0) return [];
+    if (showAllCalendarMonths) return academicMonths;
+    return academicMonths.filter(
+      (m) => (byMonth.get(m.monthKey)?.length ?? 0) > 0 || focusedMonthKey === m.monthKey
+    );
+  }, [academicMonths, byMonth, focusedMonthKey, metrics.total, showAllCalendarMonths]);
+
   return (
     <section
       aria-label="ዓመታዊ የተገኝነት መከታተያ ካርታ"
       className="border border-[#DFCFAF] rounded-lg bg-[#FFFDF7] overflow-hidden"
     >
-      {/* Header & Academic Year Controls */}
-      <div className="bg-[#FBF4E2] px-4 sm:px-6 py-4 border-b border-[#DFCFAF] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <p className="text-[11px] font-bold text-[#8B1E1E] tracking-wide">
-            ❖ የዓመቱ ወርሃዊ የተገኝነት መከታተያ (HEATMAP) ❖
-          </p>
-          <h3 className="text-base sm:text-lg font-bold text-[#0B53A6] flex items-center gap-2">
-            <Calendar className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-            <span>
-              {studentName ? `የ${studentName} — ` : ''}
-              ዓመታዊ የመርሐግብር ተገኝነት ካርታ
-            </span>
-          </h3>
-          <p className="text-xs text-[#4A3E31]">
-            ከመስከረም እስከ ነሐሴ ባሉት 12 ወራት ውስጥ ያለዎትን ሳምንታዊ መደበኛ ተሳትፎ ይከታተሉ።
-          </p>
-        </div>
+      {/* Clean Header & Academic Year Controls */}
+      <div className="bg-[#FAF7F0] px-4 sm:px-5 py-3.5 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-base font-bold text-[#143A6B] flex items-center gap-2">
+          <Calendar className="w-4 h-4 text-[#0B53A6] shrink-0" />
+          <span>
+            {studentName ? `${studentName} — ` : ''}የተገኝነት መከታተያ
+          </span>
+        </h3>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Department Filter (if records span >1 department) */}
@@ -577,19 +577,33 @@ export function StudentAttendanceHeatmap({
         </div>
       </div>
 
-      {/* 12-Month Calendar Heatmap Matrix */}
-      <div className="p-4 sm:p-6 space-y-4">
-        {metrics.total === 0 && (
-          <div className="border border-dashed border-[#D4C29E] bg-[#FBF4E2]/70 rounded-md px-4 py-3 text-xs text-[#4A3E31] flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-[#0B53A6] shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              በ<strong>{formatAcademicYearLabel(selectedStartYear)}</strong> የትምህርት ዘመን ገና የተመዘገበ የመርሐግብር ተገኝነት የለም። የክፍል አገልጋዮች ሳምንታዊ ተገኝነትን ሲመዘግቡ ቀናቱ በቀጥታ እዚህ ካርታ ላይ ይሞላሉ።
-            </p>
+      {/* Calendar Matrix (Shown cleanly only for active months unless expanded) */}
+      <div className="p-4 sm:p-5 space-y-4">
+        {metrics.total === 0 ? (
+          <div className="py-5 px-4 text-center text-xs text-[#5C4E3D] flex items-center justify-center gap-2">
+            <Info className="w-4 h-4 text-[#0B53A6] shrink-0" />
+            <span>
+              በ<strong>{formatAcademicYearLabel(selectedStartYear)}</strong> የትምህርት ዘመን ገና የተመዘገበ ተገኝነት የለም።
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 text-xs text-[#5C4E3D]">
+            <span className="tabular-nums">
+              የተመዘገቡ ወራት፡ {visibleCalendarMonths.length} / 12
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllCalendarMonths((v) => !v)}
+              className="text-xs font-semibold text-[#0B53A6] hover:underline cursor-pointer"
+            >
+              {showAllCalendarMonths ? 'የተመዘገቡትን ወራት ብቻ አሳይ' : 'ሁሉንም 12 ወራት አሳይ'}
+            </button>
           </div>
         )}
 
+        {visibleCalendarMonths.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-          {academicMonths.map((mSpec) => {
+          {visibleCalendarMonths.map((mSpec) => {
             const daysInMonth = getDaysInMonth(mSpec.year, mSpec.month);
             const offset = getMondayFirstOffset(mSpec.year, mSpec.month);
             const monthRecs = byMonth.get(mSpec.monthKey) ?? [];
@@ -748,6 +762,7 @@ export function StudentAttendanceHeatmap({
             );
           })}
         </div>
+        )}
 
         {/* Interactive Day / Month Session Detail Inspector */}
         {inspectedRecords.length > 0 && (

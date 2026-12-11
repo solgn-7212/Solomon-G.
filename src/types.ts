@@ -84,6 +84,23 @@ export interface ClassCurriculumDoc {
   updatedAt?: Timestamp | string;
 }
 
+export interface MarkSchemeComponent {
+  id: string;
+  labelAm: string;
+  maxPoints: number;
+}
+
+export interface SubjectMarkScheme {
+  id: string;
+  classLevel: ClassLevelKey;
+  subjectKey: AnnualSubjectKey;
+  items: MarkSchemeComponent[];
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
 export type ExamClassLevel = 'all' | AgeGroup;
 export type ExamStatus = 'draft' | 'published' | 'closed';
 export type ExamSubmissionStatus = 'submitted' | 'graded';
@@ -290,6 +307,9 @@ export interface ExamSubmission {
 }
 
 export type SubjectScoresMap = Partial<Record<AnnualSubjectKey, number>>;
+export type SubjectComponentScoresMap = Partial<
+  Record<AnnualSubjectKey, Record<string, number>>
+>;
 
 export interface StudentAnnualResult {
   id: string;
@@ -300,6 +320,7 @@ export interface StudentAnnualResult {
   baptismalName: string;
   classLevel: AgeGroup;
   scores: SubjectScoresMap;
+  componentScores?: SubjectComponentScoresMap;
   totalScore: number;
   averageOutOf100: number;
   remarks: string;
@@ -520,6 +541,8 @@ export type StudentAlertType =
   | 'welcome'
   | 'upcoming_exam'
   | 'missing_attendance'
+  | 'payment_approved'
+  | 'payment_rejected'
   | 'custom';
 
 export interface StudentAlert {
@@ -1015,4 +1038,50 @@ export interface ParentStudentSummary {
   annualResults: StudentAnnualResult[];
   certificates: StudentCertificate[];
 }
+
+export type PaymentSubmissionChannel =
+  | 'telebirr'
+  | 'cbe_bank'
+  | 'cbe_birr'
+  | 'abyssinia_bank'
+  | 'other';
+
+export type PaymentSubmissionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StudentPaymentSubmission {
+  id: string;
+  academicYear: string;
+  monthLabelAm: string;
+  amountEtb: number;
+  paymentChannel: PaymentSubmissionChannel;
+  transactionId: string;
+  txKey: string;
+  screenshotDataUrl: string;
+  studentNote: string;
+  studentUid: string;
+  studentName: string;
+  baptismalName: string;
+  classLevel: AgeGroup;
+  status: PaymentSubmissionStatus;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewerNote: string;
+  contributionId: string;
+  staffEmails: string[];
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export type PaymentTransactionLockStatus = 'pending' | 'approved';
+
+export interface PaymentTransactionLock {
+  id: string;
+  txKey: string;
+  submissionId: string;
+  status: PaymentTransactionLockStatus;
+  academicYear: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
 
