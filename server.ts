@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
@@ -13,6 +14,168 @@ const __dirname = path.dirname(__filename);
 const BOOTSTRAPPED_ADMIN_EMAIL = 'solgn721@gmail.com';
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const MAX_RECIPIENTS_PER_BATCH = 50;
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 45 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const EPHEMERAL_OTP_SECRET = crypto.randomBytes(32).toString('hex');
+
+interface OtpChallengeRecord {
+  salt: string;
+  codeHash: string;
+  purpose: string;
+  expiresAt: number;
+  sentAt: number;
+  attempts: number;
+}
+
+const otpStore = new Map<string, OtpChallengeRecord>();
+
+function normalizePhoneToE164(raw: string): { e164: string; phoneKey: string } | null {
+  const trimmed = (raw || '').trim();
+  let digits = trimmed.replace(/[^\d]/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('0') && digits.length === 10) {
+    digits = `251${digits.slice(1)}`;
+  } else if ((digits.startsWith('9') || digits.startsWith('7')) && digits.length === 9) {
+    digits = `251${digits}`;
+  }
+  if (digits.length < 9 || digits.length > 15 || !/^[1-9][0-9]{8,14}$/.test(digits)) {
+    return null;
+  }
+  return { e164: `+${digits}`, phoneKey: digits };
+}
+
+function getSmsGatewayConfig() {
+  const afroKey = (process.env.AFROMESSAGE_API_KEY || '').trim();
+  const afroIdentifier = (process.env.AFROMESSAGE_IDENTIFIER_ID || '').trim();
+  const afroSender = (process.env.AFROMESSAGE_SENDER_NAME || '').trim();
+
+  const twilioSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const twilioToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  const twilioFrom = (process.env.TWILIO_FROM_NUMBER || '').trim();
+
+  if (afroKey) {
+    return {
+      configured: true,
+      provider: 'afromessage' as const,
+      afroKey,
+      afroIdentifier,
+      afroSender,
+    };
+  }
+  if (twilioSid && twilioToken && twilioFrom) {
+    return {
+      configured: true,
+      provider: 'twilio' as const,
+      twilioSid,
+      twilioToken,
+      twilioFrom,
+    };
+  }
+  return {
+    configured: false,
+    provider: 'firebase_phone' as const,
+  };
+}
+
+function hashOtpCode(salt: string, e164Phone: string, code: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`dtkm-otp-v1:${salt}:${e164Phone}:${code}`)
+    .digest('hex');
+}
+
+function createOtpVerificationProof(phoneKey: string, e164Phone: string, purpose: string): string {
+  const secret = (process.env.OTP_SIGNING_SECRET || '').trim() || EPHEMERAL_OTP_SECRET;
+  const issuedAt = Date.now();
+  const payload = `${phoneKey}|${e164Phone}|${purpose}|${issuedAt}`;
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  return `${Buffer.from(payload).toString('base64url')}.${sig}`;
+}
+
+async function dispatchRealSmsOtp(
+  e164Phone: string,
+  code: string
+): Promise<{ ok: boolean; provider: 'afromessage' | 'twilio' | 'none'; error?: string }> {
+  const gw = getSmsGatewayConfig();
+  const messageBody = `የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት የስልክ ማረጋገጫ ኮድ (OTP)፡ ${code} (ለ5 ደቂቃ ብቻ ያገለግላል)`;
+
+  if (gw.provider === 'afromessage') {
+    try {
+      const payload: Record<string, string> = {
+        to: e164Phone,
+        message: messageBody,
+      };
+      if (gw.afroIdentifier) payload.from = gw.afroIdentifier;
+      if (gw.afroSender) payload.sender = gw.afroSender;
+
+      const resp = await fetch('https://api.afromessage.com/api/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${gw.afroKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { acknowledge?: string; response?: unknown };
+      if (!resp.ok || (json.acknowledge && json.acknowledge !== 'success')) {
+        return {
+          ok: false,
+          provider: 'afromessage',
+          error: `AfroMessage SMS delivery failed (${resp.status}).`,
+        };
+      }
+      return { ok: true, provider: 'afromessage' };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: 'afromessage',
+        error: err instanceof Error ? err.message : 'AfroMessage request failed.',
+      };
+    }
+  }
+
+  if (gw.provider === 'twilio') {
+    try {
+      const authHeader = Buffer.from(`${gw.twilioSid}:${gw.twilioToken}`).toString('base64');
+      const form = new URLSearchParams();
+      form.set('To', e164Phone);
+      form.set('From', gw.twilioFrom);
+      form.set('Body', messageBody);
+
+      const resp = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(gw.twilioSid)}/Messages.json`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${authHeader}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        }
+      );
+      if (!resp.ok) {
+        return {
+          ok: false,
+          provider: 'twilio',
+          error: `Twilio SMS delivery failed (${resp.status}).`,
+        };
+      }
+      return { ok: true, provider: 'twilio' };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: 'twilio',
+        error: err instanceof Error ? err.message : 'Twilio request failed.',
+      };
+    }
+  }
+
+  return { ok: false, provider: 'none', error: 'No server SMS gateway configured.' };
+}
 
 interface FirebaseAppletConfig {
   apiKey?: string;
@@ -161,6 +324,124 @@ async function createApp() {
   const httpServer = http.createServer(app);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '150kb' }));
+
+  app.get('/api/otp/status', (_req: Request, res: Response) => {
+    const gw = getSmsGatewayConfig();
+    res.json({
+      smsConfigured: gw.configured,
+      provider: gw.provider,
+      hasFirebaseApiKey: Boolean(FIREBASE_API_KEY),
+    });
+  });
+
+  app.post('/api/otp/send', async (req: Request, res: Response) => {
+    const body = req.body as { phone?: unknown; purpose?: unknown };
+    const rawPhone = typeof body?.phone === 'string' ? body.phone : '';
+    const purpose = typeof body?.purpose === 'string' ? body.purpose.slice(0, 40) : 'register';
+    const normalized = normalizePhoneToE164(rawPhone);
+    if (!normalized) {
+      res.status(400).json({ error: 'እባክዎ ትክክለኛ የስልክ ቁጥር ያስገቡ (ለምሳሌ፡ 0912345678)።' });
+      return;
+    }
+
+    const gw = getSmsGatewayConfig();
+    if (!gw.configured) {
+      res.status(503).json({
+        code: 'SMS_NOT_CONFIGURED',
+        error: 'Server SMS gateway is not configured.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const existing = otpStore.get(normalized.phoneKey);
+    if (existing && now - existing.sentAt < OTP_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_COOLDOWN_MS - (now - existing.sentAt)) / 1000);
+      res.status(429).json({
+        error: `አዲስ ኮድ ከመላክዎ በፊት ${waitSec} ሰከንድ ይጠብቁ።`,
+      });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(16).toString('hex');
+    const codeHash = hashOtpCode(salt, normalized.e164, code);
+
+    const smsRes = await dispatchRealSmsOtp(normalized.e164, code);
+    if (!smsRes.ok) {
+      res.status(502).json({
+        error: smsRes.error || 'የSMS ማረጋገጫ ኮድ መላክ አልተቻለም።',
+      });
+      return;
+    }
+
+    otpStore.set(normalized.phoneKey, {
+      salt,
+      codeHash,
+      purpose,
+      expiresAt: now + OTP_TTL_MS,
+      sentAt: now,
+      attempts: 0,
+    });
+
+    res.json({
+      ok: true,
+      e164Phone: normalized.e164,
+      phoneKey: normalized.phoneKey,
+      provider: smsRes.provider,
+    });
+  });
+
+  app.post('/api/otp/verify', (req: Request, res: Response) => {
+    const body = req.body as { phone?: unknown; code?: unknown; purpose?: unknown };
+    const rawPhone = typeof body?.phone === 'string' ? body.phone : '';
+    const code = (typeof body?.code === 'string' ? body.code : '').replace(/[^\d]/g, '').trim();
+    const purpose = typeof body?.purpose === 'string' ? body.purpose.slice(0, 40) : 'register';
+    const normalized = normalizePhoneToE164(rawPhone);
+
+    if (!normalized || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'እባክዎ ትክክለኛ ስልክ ቁጥር እና ባለ 6-አኃዝ ኮድ ያስገቡ።' });
+      return;
+    }
+
+    const entry = otpStore.get(normalized.phoneKey);
+    const now = Date.now();
+    if (!entry || now > entry.expiresAt) {
+      if (entry) otpStore.delete(normalized.phoneKey);
+      res.status(400).json({ error: 'የማረጋገጫ ኮዱ ጊዜው አልፏል ወይም አልተላከም። እባክዎ አዲስ ኮድ ይላኩ።' });
+      return;
+    }
+
+    if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+      otpStore.delete(normalized.phoneKey);
+      res.status(429).json({ error: 'ብዙ የተሳሳቱ ሙከራዎች ተደርገዋል። እባክዎ አዲስ ኮድ ይላኩ።' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(entry.codeHash, 'hex');
+    const actualBuf = Buffer.from(hashOtpCode(entry.salt, normalized.e164, code), 'hex');
+    const matched =
+      expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!matched) {
+      entry.attempts += 1;
+      res.status(400).json({ error: 'ያስገቡት የማረጋገጫ ኮድ ትክክል አይደለም።' });
+      return;
+    }
+
+    otpStore.delete(normalized.phoneKey);
+    const verificationProof = createOtpVerificationProof(
+      normalized.phoneKey,
+      normalized.e164,
+      purpose
+    );
+    res.json({
+      verified: true,
+      e164Phone: normalized.e164,
+      phoneKey: normalized.phoneKey,
+      verificationProof,
+    });
+  });
 
   app.get('/api/notifications/email-status', async (req: Request, res: Response) => {
     const admin = await verifyAdminBearerToken(req);

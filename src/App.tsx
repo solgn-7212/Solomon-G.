@@ -1,16 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from './firebase';
 import { SEVEN_DEPARTMENT_KEYS } from './data/departmentWorkspaces';
 import {
+  normalizeClassLevel,
   syncDynamicClassCurricula,
   syncDynamicMarkSchemes,
 } from './data/educationCurriculum';
 import {
   checkIsUserAdmin,
+  ensureAdminDeviceSlot,
+  ensureClientAdminDeviceSlot,
+  ensureStudentSelfDirectoryEntry,
+  flushStudentActiveTime,
+  recordStudentSessionStart,
+  registerAdminWithPhone,
+  registerClientAdminWithPhone,
+  removeAdminDeviceSlot,
+  removeClientAdminDeviceSlot,
+  resolveAdminIdentity,
   subscribeActiveStudentNotifications,
+  subscribeAdminAccountById,
+  subscribeAdminDeviceLock,
   subscribeAdmins,
   subscribeAllAbsenceRequests,
+  subscribeAllAdminAccounts,
   subscribeAllDelegateRecordedAttendance,
   subscribeAllDepartmentLocks,
   subscribeAllDepartmentMembers,
@@ -55,7 +69,9 @@ import {
   subscribeStudentCertificates,
   subscribeStudentContributions,
   subscribeStudentDelegateById,
+  subscribeStudentDirectRooms,
   subscribeStudentDirectory,
+  subscribeStudentGroupRooms,
   subscribeStudentOwnAttendance,
   subscribeStudentOwnResults,
   subscribeStudentPaymentSubmissions,
@@ -69,12 +85,19 @@ import {
   subscribeTeachers,
   subscribeTeachings,
   subscribeUserDepartmentMemberships,
+  syncApprovedStudentsToDirectory,
   toStudentSession,
   toTeacherSession,
+  verifyAdminPhoneCredentials,
 } from './services/firestoreService';
 import {
   AbsenceRequest,
+  AdminAccount,
+  AdminAccountStatus,
+  AdminDeviceLock,
   AdminRecord,
+  AdminRole,
+  AdminUidMapEntry,
   Assignment,
   AssignmentSubmission,
   AttendanceRecord,
@@ -105,6 +128,7 @@ import {
   StudentAlert,
   StudentAnnualResult,
   StudentCertificate,
+  StudentChatRoom,
   StudentDelegate,
   StudentDirectoryEntry,
   StudentNotification,
@@ -122,6 +146,7 @@ import { PublicSite } from './components/PublicSite';
 import { AdminDashboard } from './components/AdminDashboard';
 import { DepartmentPortal } from './components/DepartmentPortal';
 import { TeacherPortal } from './components/TeacherPortal';
+import { getOrCreateDeviceId, MAX_ADMIN_DEVICES } from './utils/deviceLock';
 import {
   getPersistedStudentUid,
   persistApprovedStudentUid,
@@ -162,6 +187,9 @@ function AppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
+  const [adminUidMap, setAdminUidMap] = useState<AdminUidMapEntry | null>(null);
+  const [clientAdminAccount, setClientAdminAccount] = useState<AdminAccount | null>(null);
 
   const [dbTeachings, setDbTeachings] = useState<Teaching[]>([]);
   const [dbMezmurs, setDbMezmurs] = useState<Mezmur[]>([]);
@@ -207,6 +235,9 @@ function AppContent() {
   >([]);
   const [studentMyQuestions, setStudentMyQuestions] = useState<SpiritualQuestion[]>([]);
   const [publicFaqQuestions, setPublicFaqQuestions] = useState<SpiritualQuestion[]>([]);
+  const [chatGroupRooms, setChatGroupRooms] = useState<StudentChatRoom[]>([]);
+  const [chatDirectRooms, setChatDirectRooms] = useState<StudentChatRoom[]>([]);
+  const [chatReadMap, setChatReadMap] = useState<Record<string, number>>({});
 
   // Super Admin state for Modules #2, #3, #4, #5
   const [adminCertificates, setAdminCertificates] = useState<StudentCertificate[]>([]);
@@ -259,6 +290,20 @@ function AppContent() {
   // Persistent Pending Student Session state
   const [persistedPendingUid, setPersistedPendingUid] = useState<string | null>(null);
   const [pendingStudentAccount, setPendingStudentAccount] = useState<StudentAccount | null>(null);
+
+  // Super Admin Phone Auth & Strict 2-Device Limit state
+  const [adminDeviceLock, setAdminDeviceLock] = useState<AdminDeviceLock | null>(null);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
+  const [adminDeviceStatus, setAdminDeviceStatus] = useState<
+    'idle' | 'checking' | 'allowed' | 'blocked'
+  >('idle');
+  const [activeAdminPhoneUid, setActiveAdminPhoneUid] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem('dtkm_admin_phone_uid');
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -348,22 +393,167 @@ function AppContent() {
       setUser(currentUser);
       if (currentUser) {
         try {
-          const adminStatus = await checkIsUserAdmin(
+          const identity = await resolveAdminIdentity(
             currentUser.uid,
             currentUser.email,
             currentUser.emailVerified
           );
-          setIsAdmin(adminStatus);
+          setIsAdmin(identity.isAdmin);
+          setAdminRole(identity.role);
+          setAdminUidMap(identity.uidMap);
+          if (identity.isAdmin) {
+            setAdminDeviceStatus((prev) => (prev === 'allowed' ? 'allowed' : 'checking'));
+          } else {
+            setAdminDeviceStatus('idle');
+            setClientAdminAccount(null);
+          }
         } catch {
           setIsAdmin(false);
+          setAdminRole(null);
+          setAdminUidMap(null);
+          setClientAdminAccount(null);
+          setAdminDeviceStatus('idle');
         }
       } else {
         setIsAdmin(false);
+        setAdminRole(null);
+        setAdminUidMap(null);
+        setClientAdminAccount(null);
+        setAdminDeviceStatus('idle');
+        setAdminDeviceLock(null);
+        setAdminAccounts([]);
       }
       setAuthLoading(false);
     });
     return () => unsubscribe();
   }, []);
+
+  // Strict 2-device enforcement & live revocation listener for Super Admin & Client Admin
+  useEffect(() => {
+    if (authLoading || !user || !isAdmin || !adminRole) {
+      setAdminDeviceStatus('idle');
+      setAdminDeviceLock(null);
+      return;
+    }
+
+    let cancelled = false;
+    const currentDeviceId = getOrCreateDeviceId();
+    setAdminDeviceStatus((prev) => (prev === 'allowed' ? 'allowed' : 'checking'));
+
+    if (adminRole === 'super_admin') {
+      ensureAdminDeviceSlot(activeAdminPhoneUid)
+        .then((res) => {
+          if (cancelled) return;
+          setAdminDeviceLock((prev) =>
+            prev
+              ? { ...prev, authorizedDevices: res.devices }
+              : {
+                  id: 'primary_super_admin',
+                  ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+                  authorizedDevices: res.devices,
+                  maxDevices: MAX_ADMIN_DEVICES,
+                }
+          );
+          setAdminDeviceStatus(res.allowed ? 'allowed' : 'blocked');
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAdminDeviceStatus('blocked');
+          }
+        });
+
+      const unsubLock = subscribeAdminDeviceLock(
+        (lock) => {
+          if (cancelled) return;
+          setAdminDeviceLock(lock);
+          if (!lock) return;
+          const devices = Array.isArray(lock.authorizedDevices) ? lock.authorizedDevices : [];
+          const hasCurrent = devices.some((d) => d.deviceId === currentDeviceId);
+          if (!hasCurrent) {
+            setAdminDeviceStatus((prev) => {
+              if (prev === 'allowed') return 'blocked';
+              if (devices.length >= MAX_ADMIN_DEVICES) return 'blocked';
+              return prev;
+            });
+          } else {
+            setAdminDeviceStatus('allowed');
+          }
+        },
+        () => {
+          // Keep current gate state on transient read error
+        }
+      );
+
+      return () => {
+        cancelled = true;
+        unsubLock();
+      };
+    }
+
+    // Client Admin 2-device enforcement & real-time revocation listener
+    const clientAccountId = adminUidMap?.accountId;
+    if (!clientAccountId) {
+      setAdminDeviceStatus('blocked');
+      return;
+    }
+
+    ensureClientAdminDeviceSlot(clientAccountId)
+      .then((res) => {
+        if (cancelled) return;
+        setAdminDeviceLock({
+          id: clientAccountId,
+          ownerEmail: (user.email || '').toLowerCase(),
+          authorizedDevices: res.devices,
+          maxDevices: MAX_ADMIN_DEVICES,
+        });
+        setAdminDeviceStatus(res.allowed ? 'allowed' : 'blocked');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAdminDeviceStatus('blocked');
+        }
+      });
+
+    const unsubClientAcc = subscribeAdminAccountById(
+      clientAccountId,
+      (acc) => {
+        if (cancelled) return;
+        setClientAdminAccount(acc);
+        if (!acc || acc.status !== 'approved') {
+          setIsAdmin(false);
+          setAdminRole(null);
+          setAdminUidMap(null);
+          setAdminDeviceStatus('idle');
+          return;
+        }
+        const devices = Array.isArray(acc.authorizedDevices) ? acc.authorizedDevices : [];
+        setAdminDeviceLock({
+          id: acc.id,
+          ownerEmail: acc.ownerEmail,
+          authorizedDevices: devices,
+          maxDevices: MAX_ADMIN_DEVICES,
+        });
+        const hasCurrent = devices.some((d) => d.deviceId === currentDeviceId);
+        if (!hasCurrent) {
+          setAdminDeviceStatus((prev) => {
+            if (prev === 'allowed') return 'blocked';
+            if (devices.length >= MAX_ADMIN_DEVICES) return 'blocked';
+            return prev;
+          });
+        } else {
+          setAdminDeviceStatus('allowed');
+        }
+      },
+      () => {
+        // Keep current gate state on transient read error
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubClientAcc();
+    };
+  }, [authLoading, user, isAdmin, adminRole, adminUidMap?.accountId, activeAdminPhoneUid]);
 
   // Re-verify persisted phone+password student session in real time against Firestore
   useEffect(() => {
@@ -422,6 +612,77 @@ function AppContent() {
     );
     return () => unsub();
   }, [persistedPendingUid, studentSession?.status]);
+
+  const activeTrackedStudentUid = studentSession?.uid || pendingStudentAccount?.id || null;
+  const activeTrackedUidRef = useRef<string | null>(null);
+  const unsyncedStudentSecondsRef = useRef<number>(0);
+
+  const flushPendingStudentTime = useCallback((uidOverride?: string | null, minSeconds = 1) => {
+    const uid = uidOverride ?? activeTrackedUidRef.current;
+    const wholeSeconds = Math.floor(unsyncedStudentSecondsRef.current);
+    if (!uid || wholeSeconds < minSeconds) return;
+    unsyncedStudentSecondsRef.current -= wholeSeconds;
+    void flushStudentActiveTime(uid, wholeSeconds);
+  }, []);
+
+  useEffect(() => {
+    if (!activeTrackedStudentUid) {
+      activeTrackedUidRef.current = null;
+      unsyncedStudentSecondsRef.current = 0;
+      return;
+    }
+
+    activeTrackedUidRef.current = activeTrackedStudentUid;
+    unsyncedStudentSecondsRef.current = 0;
+
+    try {
+      const visitKey = `dtkm_stu_visit_${activeTrackedStudentUid}`;
+      if (!window.sessionStorage.getItem(visitKey)) {
+        window.sessionStorage.setItem(visitKey, String(Date.now()));
+        void recordStudentSessionStart(activeTrackedStudentUid);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+
+    let lastTickMs = Date.now();
+    const timer = window.setInterval(() => {
+      const nowMs = Date.now();
+      const deltaMs = nowMs - lastTickMs;
+      lastTickMs = nowMs;
+
+      if (document.visibilityState !== 'visible') return;
+      // Ignore device sleep / long tab-throttle jumps (>15s) so hours/minutes stay accurate
+      if (deltaMs > 0 && deltaMs <= 15_000) {
+        unsyncedStudentSecondsRef.current += deltaMs / 1000;
+        if (unsyncedStudentSecondsRef.current >= 60) {
+          flushPendingStudentTime(activeTrackedStudentUid, 15);
+        }
+      }
+    }, 1000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingStudentTime(activeTrackedStudentUid, 3);
+      } else {
+        lastTickMs = Date.now();
+      }
+    };
+
+    const handlePageHide = () => {
+      flushPendingStudentTime(activeTrackedStudentUid, 3);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      flushPendingStudentTime(activeTrackedStudentUid, 3);
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [activeTrackedStudentUid, flushPendingStudentTime]);
 
   // Re-verify persisted phone+password teacher session in real time against Firestore
   useEffect(() => {
@@ -679,6 +940,96 @@ function AppContent() {
     };
   }, [authLoading, studentSession]);
 
+  // Real-time Student Chat room subscriptions & per-room read state for approved students
+  const chatReadStorageKey =
+    studentSession?.status === 'approved' && studentSession.uid
+      ? `dtkm_chat_read_${studentSession.uid}`
+      : '';
+
+  useEffect(() => {
+    if (!chatReadStorageKey) {
+      setChatReadMap({});
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(chatReadStorageKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === 'object') {
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            clean[k] = v;
+          }
+        }
+        setChatReadMap(clean);
+      } else {
+        setChatReadMap({});
+      }
+    } catch {
+      setChatReadMap({});
+    }
+  }, [chatReadStorageKey]);
+
+  const markChatRoomRead = useCallback(
+    (roomId: string, atMs?: number) => {
+      if (!chatReadStorageKey || !roomId) return;
+      const targetMs = Math.max(Date.now(), atMs || 0);
+      setChatReadMap((prev) => {
+        if ((prev[roomId] || 0) >= targetMs) return prev;
+        const next = { ...prev, [roomId]: targetMs };
+        try {
+          window.localStorage.setItem(chatReadStorageKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [chatReadStorageKey]
+  );
+
+  useEffect(() => {
+    if (authLoading) return;
+    const approvedUid =
+      studentSession && studentSession.status === 'approved' ? studentSession.uid : null;
+    if (!approvedUid) {
+      setChatGroupRooms([]);
+      setChatDirectRooms([]);
+      return;
+    }
+    const classLevel = normalizeClassLevel(studentSession?.ageGroup || 'all');
+    const unsubGroup = subscribeStudentGroupRooms(
+      approvedUid,
+      classLevel,
+      setChatGroupRooms,
+      () => setChatGroupRooms([])
+    );
+    const unsubDirect = subscribeStudentDirectRooms(
+      approvedUid,
+      setChatDirectRooms,
+      () => setChatDirectRooms([])
+    );
+    return () => {
+      unsubGroup();
+      unsubDirect();
+    };
+  }, [authLoading, studentSession?.uid, studentSession?.status, studentSession?.ageGroup]);
+
+  const unreadChatCount = useMemo(() => {
+    if (!studentSession || studentSession.status !== 'approved') return 0;
+    let count = 0;
+    for (const room of [...chatGroupRooms, ...chatDirectRooms]) {
+      if (
+        room.lastMessageText &&
+        room.lastMessageAtMs > (chatReadMap[room.id] || 0) &&
+        room.lastMessageSenderUid !== studentSession.uid
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [chatGroupRooms, chatDirectRooms, chatReadMap, studentSession]);
+
   // Super Admin & Department Staff directory subscriptions
   useEffect(() => {
     if (authLoading || !user) {
@@ -715,12 +1066,18 @@ function AppContent() {
       setOwnTeacherAccessRequest(null);
       return;
     }
-    const isBootstrapped =
-      (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-      user.emailVerified;
+    const isSuperAdminActive = Boolean(
+      isAdmin && adminRole === 'super_admin' && user.emailVerified
+    );
+    const hasAdminDashboardAccess = Boolean(
+      isAdmin &&
+        (adminRole === 'super_admin' || adminRole === 'client_admin') &&
+        user.emailVerified &&
+        adminDeviceStatus === 'allowed'
+    );
 
     const unsubDirectory = user.emailVerified
-      ? subscribeStudentDirectory(isBootstrapped, setStudentDirectory, () =>
+      ? subscribeStudentDirectory(hasAdminDashboardAccess, setStudentDirectory, () =>
           setStudentDirectory([])
         )
       : (() => {
@@ -746,7 +1103,7 @@ function AppContent() {
           return () => {};
         })();
 
-    if (!isBootstrapped) {
+    if (!hasAdminDashboardAccess) {
       setAllRegistrations([]);
       setStudentAccounts([]);
       setAdmins([]);
@@ -774,12 +1131,21 @@ function AppContent() {
       setAdminStudentDelegates([]);
       setAdminClassSessionLogs([]);
       setAdminContactMessages([]);
-      const unsubOwnDepts = subscribeUserDepartmentMemberships(user.uid, setDepartmentMembers);
+      setAdminAccounts([]);
+      if (!isAdmin) {
+        const unsubOwnDepts = subscribeUserDepartmentMemberships(user.uid, setDepartmentMembers);
+        return () => {
+          unsubDirectory();
+          unsubOwnTeacherProfile();
+          unsubOwnTeacherReq();
+          unsubOwnDepts();
+        };
+      }
+      setDepartmentMembers([]);
       return () => {
         unsubDirectory();
         unsubOwnTeacherProfile();
         unsubOwnTeacherReq();
-        unsubOwnDepts();
       };
     }
 
@@ -787,20 +1153,39 @@ function AppContent() {
     const unsubStudents = subscribeAllStudentAccounts(setStudentAccounts, () =>
       setStudentAccounts([])
     );
-    const unsubAdmins = subscribeAdmins(setAdmins);
-    const unsubDeptMembers = subscribeAllDepartmentMembers(setDepartmentMembers);
-    const unsubLocks = subscribeAllDepartmentLocks(setDepartmentLocks, () =>
-      setDepartmentLocks([])
-    );
-    const unsubReqs = subscribeAllDeptAccessRequests(setDeptAccessRequests, () =>
-      setDeptAccessRequests([])
-    );
+    const unsubAdmins = isSuperAdminActive
+      ? subscribeAdmins(setAdmins)
+      : (() => {
+          setAdmins([]);
+          return () => {};
+        })();
+    const unsubDeptMembers = isSuperAdminActive
+      ? subscribeAllDepartmentMembers(setDepartmentMembers)
+      : (() => {
+          setDepartmentMembers([]);
+          return () => {};
+        })();
+    const unsubLocks = isSuperAdminActive
+      ? subscribeAllDepartmentLocks(setDepartmentLocks, () => setDepartmentLocks([]))
+      : (() => {
+          setDepartmentLocks([]);
+          return () => {};
+        })();
+    const unsubReqs = isSuperAdminActive
+      ? subscribeAllDeptAccessRequests(setDeptAccessRequests, () => setDeptAccessRequests([]))
+      : (() => {
+          setDeptAccessRequests([]);
+          return () => {};
+        })();
     const unsubAdminNotifs = subscribeAllStudentNotifications(setAdminNotifications, () =>
       setAdminNotifications([])
     );
-    const unsubEmailDispatches = subscribeAllEmailDispatches(setEmailDispatches, () =>
-      setEmailDispatches([])
-    );
+    const unsubEmailDispatches = isSuperAdminActive
+      ? subscribeAllEmailDispatches(setEmailDispatches, () => setEmailDispatches([]))
+      : (() => {
+          setEmailDispatches([]);
+          return () => {};
+        })();
     const unsubAdminExams = subscribeExamsForStaff(
       user.email || BOOTSTRAPPED_ADMIN_EMAIL,
       true,
@@ -900,6 +1285,12 @@ function AppContent() {
       setAdminContactMessages,
       () => setAdminContactMessages([])
     );
+    const unsubAdminAccounts = isSuperAdminActive
+      ? subscribeAllAdminAccounts(setAdminAccounts, () => setAdminAccounts([]))
+      : (() => {
+          setAdminAccounts([]);
+          return () => {};
+        })();
     return () => {
       unsubDirectory();
       unsubOwnTeacherProfile();
@@ -933,18 +1324,38 @@ function AppContent() {
       unsubAdminDelegates();
       unsubAdminClassLogs();
       unsubContactMessages();
+      unsubAdminAccounts();
     };
-  }, [authLoading, user]);
+  }, [authLoading, user, isAdmin, adminRole, adminDeviceStatus]);
 
-  // Non-PII student directory subscription for approved phone-registered teachers without Google Auth
+  // Non-PII student directory subscription for approved phone-registered teachers and approved students (classmate chat)
   useEffect(() => {
+    if (studentSession?.status === 'approved') {
+      void ensureStudentSelfDirectoryEntry(studentSession);
+    }
     if (authLoading || user?.emailVerified) return;
-    if (route !== 'teacher' || teacherSession?.status !== 'approved') return;
+    const isPhoneTeacher = route === 'teacher' && teacherSession?.status === 'approved';
+    const isApprovedStudent = studentSession?.status === 'approved';
+    if (!isPhoneTeacher && !isApprovedStudent) return;
     const unsubDir = subscribeStudentDirectory(false, setStudentDirectory, () =>
       setStudentDirectory([])
     );
     return () => unsubDir();
-  }, [authLoading, user?.emailVerified, route, teacherSession?.status]);
+  }, [authLoading, user?.emailVerified, route, teacherSession?.status, studentSession]);
+
+  // Keep studentDirectory synced with approved studentAccounts when an active admin is signed in
+  useEffect(() => {
+    if (
+      authLoading ||
+      !user?.emailVerified ||
+      !isAdmin ||
+      adminDeviceStatus !== 'allowed' ||
+      studentAccounts.length === 0
+    ) {
+      return;
+    }
+    void syncApprovedStudentsToDirectory(user.uid, studentAccounts, studentDirectory);
+  }, [authLoading, user, isAdmin, adminDeviceStatus, studentAccounts, studentDirectory]);
 
   // Teacher Portal subscriptions — active on /#/teacher for verified Google teachers/admin or approved phone teachers
   useEffect(() => {
@@ -1099,7 +1510,241 @@ function AppContent() {
   };
 
   const handleSignOut = async () => {
+    if (isAdmin) {
+      try {
+        if (adminRole === 'client_admin' && adminUidMap?.accountId) {
+          await removeClientAdminDeviceSlot(adminUidMap.accountId, getOrCreateDeviceId());
+        } else {
+          await removeAdminDeviceSlot(getOrCreateDeviceId(), adminAccounts);
+        }
+      } catch {
+        // Ignore transient offline errors on sign out
+      }
+      try {
+        window.localStorage.removeItem('dtkm_admin_phone_uid');
+      } catch {
+        // Ignore storage errors
+      }
+      setActiveAdminPhoneUid(null);
+      setAdminDeviceStatus('idle');
+      setAdminDeviceLock(null);
+      setAdminAccounts([]);
+      setAdminRole(null);
+      setAdminUidMap(null);
+      setClientAdminAccount(null);
+    }
     await signOut(auth);
+  };
+
+  const ensureBootstrappedAdminPopup = async () => {
+    const current = auth.currentUser;
+    const isAlreadySuper = Boolean(
+      current?.emailVerified &&
+        (current.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+    );
+    if (isAlreadySuper) return;
+    const cred = await signInWithPopup(auth, googleProvider);
+    const signedEmail = (cred.user.email || '').toLowerCase();
+    if (!cred.user.emailVerified || signedEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      await signOut(auth);
+      throw new Error(
+        `የዋና አስተዳዳሪ ማረጋገጫ የሚሰራው በዋናው Google መለያ (${BOOTSTRAPPED_ADMIN_EMAIL}) ብቻ ነው።`
+      );
+    }
+  };
+
+  const ensureClientAdminGooglePopup = async (
+    expectedGoogleEmail?: string,
+    expectedGoogleUid?: string
+  ) => {
+    const current = auth.currentUser;
+    const curEmail = (current?.email || '').toLowerCase();
+    const curVerified = Boolean(current?.emailVerified);
+    const matchesExisting =
+      curVerified &&
+      curEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+      (!expectedGoogleUid || current?.uid === expectedGoogleUid) &&
+      (!expectedGoogleEmail || curEmail === expectedGoogleEmail.toLowerCase());
+
+    if (matchesExisting && current) return current;
+
+    const cred = await signInWithPopup(auth, googleProvider);
+    const signedEmail = (cred.user.email || '').toLowerCase();
+    if (!cred.user.emailVerified) {
+      await signOut(auth);
+      throw new Error('የGoogle መለያው ኢሜይል አልተረጋገጠም።');
+    }
+    if (signedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      await signOut(auth);
+      throw new Error(
+        `«${BOOTSTRAPPED_ADMIN_EMAIL}» የዋና አስተዳዳሪ (Super Admin) መለያ ነው። ለClient አስተዳዳሪ እባክዎ ሌላ የGoogle መለያ ይምረጡ።`
+      );
+    }
+    if (expectedGoogleUid && cred.user.uid !== expectedGoogleUid) {
+      await signOut(auth);
+      throw new Error(
+        `ይህ Client Admin መለያ የተያያዘው ከ${expectedGoogleEmail || 'ሌላ Google መለያ'} ጋር ነው። እባክዎ ትክክለኛውን Google መለያ ይምረጡ።`
+      );
+    }
+    return cred.user;
+  };
+
+  const handleAdminPhoneLogin = async (phone: string, password: string) => {
+    const acc = await verifyAdminPhoneCredentials(phone, password, 'super_admin');
+    await ensureBootstrappedAdminPopup();
+    try {
+      window.localStorage.setItem('dtkm_admin_phone_uid', acc.id);
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveAdminPhoneUid(acc.id);
+    const slotRes = await ensureAdminDeviceSlot(acc.id);
+    setAdminDeviceLock((prev) =>
+      prev
+        ? { ...prev, authorizedDevices: slotRes.devices }
+        : {
+            id: 'primary_super_admin',
+            ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+            authorizedDevices: slotRes.devices,
+            maxDevices: MAX_ADMIN_DEVICES,
+          }
+    );
+    if (!slotRes.allowed) {
+      setAdminDeviceStatus('blocked');
+      throw new Error(
+        `ይህ የአስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተከፍቷል። ከ2 መሣሪያ በላይ መክፈት ወይም መሥራት አይቻልም።`
+      );
+    }
+    setAdminDeviceStatus('allowed');
+  };
+
+  const handleAdminPhoneRegister = async (input: {
+    fullName: string;
+    baptismalName?: string;
+    phone: string;
+    password: string;
+  }) => {
+    await ensureBootstrappedAdminPopup();
+    const acc = await registerAdminWithPhone(input);
+    try {
+      window.localStorage.setItem('dtkm_admin_phone_uid', acc.id);
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveAdminPhoneUid(acc.id);
+    setAdminDeviceStatus('allowed');
+    setAdminDeviceLock((prev) =>
+      prev
+        ? { ...prev, authorizedDevices: acc.authorizedDevices }
+        : {
+            id: 'primary_super_admin',
+            ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+            authorizedDevices: acc.authorizedDevices,
+            maxDevices: MAX_ADMIN_DEVICES,
+          }
+    );
+    return acc;
+  };
+
+  const handleClientAdminLogin = async (
+    phone: string,
+    password: string
+  ): Promise<{ ok: boolean; status: AdminAccountStatus; account: AdminAccount }> => {
+    const acc = await verifyAdminPhoneCredentials(phone, password, 'client_admin');
+    if (acc.status !== 'approved') {
+      return { ok: false, status: acc.status, account: acc };
+    }
+    await ensureClientAdminGooglePopup(acc.googleEmail, acc.googleUid);
+    const identity = await resolveAdminIdentity(
+      auth.currentUser?.uid || '',
+      auth.currentUser?.email,
+      Boolean(auth.currentUser?.emailVerified)
+    );
+    if (!identity.isAdmin || identity.role !== 'client_admin') {
+      throw new Error('የClient Admin ፍቃድዎ ገና በዋና አስተዳዳሪ (Super Admin) አልጸደቀም።');
+    }
+    setIsAdmin(true);
+    setAdminRole('client_admin');
+    setAdminUidMap(identity.uidMap);
+    setClientAdminAccount(acc);
+    try {
+      window.localStorage.setItem('dtkm_admin_phone_uid', acc.id);
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveAdminPhoneUid(acc.id);
+    const slotRes = await ensureClientAdminDeviceSlot(acc.id);
+    setAdminDeviceLock({
+      id: acc.id,
+      ownerEmail: acc.ownerEmail,
+      authorizedDevices: slotRes.devices,
+      maxDevices: MAX_ADMIN_DEVICES,
+    });
+    if (!slotRes.allowed) {
+      setAdminDeviceStatus('blocked');
+      throw new Error(
+        `ይህ የClient አስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተከፍቷል። ከ2 መሣሪያ በላይ መክፈት ወይም መሥራት አይቻልም።`
+      );
+    }
+    setAdminDeviceStatus('allowed');
+    return { ok: true, status: 'approved', account: acc };
+  };
+
+  const handleClientAdminRegister = async (input: {
+    fullName: string;
+    baptismalName?: string;
+    phone: string;
+    password: string;
+    assignedScope?: 'all' | OfficialDepartment;
+    phoneVerified: boolean;
+  }): Promise<AdminAccount> => {
+    await ensureClientAdminGooglePopup();
+    const created = await registerClientAdminWithPhone(input);
+    // Keep non-approved user signed out cleanly so they see the Pending Approval confirmation screen
+    await signOut(auth).catch(() => {});
+    return created;
+  };
+
+  const handleRemoveAdminDevice = async (deviceId: string) => {
+    if (adminRole === 'client_admin' && adminUidMap?.accountId) {
+      await removeClientAdminDeviceSlot(adminUidMap.accountId, deviceId);
+    } else {
+      await removeAdminDeviceSlot(deviceId, adminAccounts);
+    }
+    if (deviceId === getOrCreateDeviceId()) {
+      await handleSignOut();
+    }
+  };
+
+  const handleRecheckAdminDeviceSlot = async () => {
+    setAdminDeviceStatus('checking');
+    try {
+      if (adminRole === 'client_admin' && adminUidMap?.accountId) {
+        const slotRes = await ensureClientAdminDeviceSlot(adminUidMap.accountId);
+        setAdminDeviceLock({
+          id: adminUidMap.accountId,
+          ownerEmail: (user?.email || '').toLowerCase(),
+          authorizedDevices: slotRes.devices,
+          maxDevices: MAX_ADMIN_DEVICES,
+        });
+        setAdminDeviceStatus(slotRes.allowed ? 'allowed' : 'blocked');
+        return;
+      }
+      const slotRes = await ensureAdminDeviceSlot(activeAdminPhoneUid);
+      setAdminDeviceLock((prev) =>
+        prev
+          ? { ...prev, authorizedDevices: slotRes.devices }
+          : {
+              id: 'primary_super_admin',
+              ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+              authorizedDevices: slotRes.devices,
+              maxDevices: MAX_ADMIN_DEVICES,
+            }
+      );
+      setAdminDeviceStatus(slotRes.allowed ? 'allowed' : 'blocked');
+    } catch {
+      setAdminDeviceStatus('blocked');
+    }
   };
 
   const handleStudentSignInSuccess = useCallback((session: StudentSession) => {
@@ -1126,6 +1771,14 @@ function AppContent() {
   }, []);
 
   const handleStudentSignOut = useCallback(() => {
+    flushPendingStudentTime(studentSession?.uid || pendingStudentAccount?.id || null, 1);
+    try {
+      if (studentSession?.uid) {
+        window.sessionStorage.removeItem(`dtkm_stu_visit_${studentSession.uid}`);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
     persistApprovedStudentUid(null);
     persistPendingStudentUid(null);
     setPersistedPendingUid(null);
@@ -1135,7 +1788,13 @@ function AppContent() {
     if (!isStaffPortalRoute) {
       navigate('home');
     }
-  }, [isStaffPortalRoute, navigate]);
+  }, [
+    flushPendingStudentTime,
+    isStaffPortalRoute,
+    navigate,
+    pendingStudentAccount?.id,
+    studentSession?.uid,
+  ]);
 
   const handleTeacherPhoneSignInSuccess = useCallback((session: TeacherSession) => {
     if (session.status === 'approved') {
@@ -1175,6 +1834,8 @@ function AppContent() {
         lang={lang}
         user={user}
         isAdmin={isAdmin}
+        adminRole={adminRole}
+        clientAdminProfile={clientAdminAccount}
         authLoading={authLoading}
         onGoogleSignIn={handleGoogleSignIn}
         onSignOut={handleSignOut}
@@ -1217,6 +1878,15 @@ function AppContent() {
         contactMessages={adminContactMessages}
         galleryPhotos={galleryPhotos}
         onOpenTeacherPortal={() => navigate('teacher')}
+        adminDeviceStatus={adminDeviceStatus}
+        adminDeviceLock={adminDeviceLock}
+        adminAccounts={adminAccounts}
+        onAdminPhoneLogin={handleAdminPhoneLogin}
+        onAdminPhoneRegister={handleAdminPhoneRegister}
+        onClientAdminLogin={handleClientAdminLogin}
+        onClientAdminRegister={handleClientAdminRegister}
+        onRemoveAdminDevice={handleRemoveAdminDevice}
+        onRecheckAdminDeviceSlot={handleRecheckAdminDeviceSlot}
       />
     );
   }
@@ -1316,6 +1986,12 @@ function AppContent() {
       studentPaymentSubmissions={studentPaymentSubmissions}
       studentMyQuestions={studentMyQuestions}
       publicFaqQuestions={publicFaqQuestions}
+      studentDirectory={studentDirectory}
+      chatGroupRooms={chatGroupRooms}
+      chatDirectRooms={chatDirectRooms}
+      chatReadMap={chatReadMap}
+      unreadChatCount={unreadChatCount}
+      onMarkChatRoomRead={markChatRoomRead}
       dataLoading={dataLoading}
       pendingStudentAccount={pendingStudentAccount}
       onPendingStudentAccount={handlePendingStudentAccount}

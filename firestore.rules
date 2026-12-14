@@ -28,7 +28,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // Single Super Admin ("1 ዋና አስተዳዳሪ") who oversees the entire Sunday School and all 7 departments
+    // Single Super Admin ("1 ዋና አስተዳዳሪ") who oversees the entire Sunday School, Client Admins, and all 7 departments
     function isBootstrappedAdmin() {
       return isEmailVerified() &&
         'email' in request.auth.token &&
@@ -36,8 +36,20 @@ service cloud.firestore {
         request.auth.token.email.lower() == 'solgn721@gmail.com';
     }
 
+    // Approved Client Admin ("Client አስተዳዳሪ") activated by Super Admin via /adminUidMap/{uid}
+    function isApprovedClientAdmin() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)).data.status == 'approved' &&
+        get(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)).data.role == 'client_admin';
+    }
+
+    function isAnyActiveAdmin() {
+      return isBootstrappedAdmin() || isApprovedClientAdmin();
+    }
+
     function isAdmin() {
-      return isBootstrappedAdmin();
+      return isAnyActiveAdmin();
     }
 
     function isOfficialDept(dept) {
@@ -52,18 +64,18 @@ service cloud.firestore {
       ];
     }
 
-    // Strict Single-Department Staff Access: ONLY Super Admin or explicitly assigned staff of THIS exact department
+    // Strict Department Staff Access: Active Admin (Super or approved Client Admin) or explicitly assigned staff of THIS exact department
     function isDeptStaff(dept) {
-      return isBootstrappedAdmin() || (
+      return isAnyActiveAdmin() || (
         isEmailVerified() &&
         isOfficialDept(dept) &&
         exists(/databases/$(database)/documents/departmentMembers/$(dept + '_' + request.auth.uid))
       );
     }
 
-    // Active Teacher Access: Super Admin, Education & Training Dept staff, or active verified teacher in /teachers/{uid}
+    // Active Teacher Access: Active Admin, Education & Training Dept staff, or active verified teacher in /teachers/{uid}
     function isTeacher() {
-      return isBootstrappedAdmin() ||
+      return isAnyActiveAdmin() ||
         isDeptStaff('education_training') ||
         (
           isEmailVerified() &&
@@ -85,6 +97,13 @@ service cloud.firestore {
         emails[0] is string &&
         emails[0].matches('^tea_[0-9]{9,15}@dtkm\\.local$') &&
         isApprovedPhoneTeacher(emails[0].split('@')[0]);
+    }
+
+    function isApprovedStudentUid(uid) {
+      return uid is string &&
+        uid.matches('^stu_[0-9]{9,15}$') &&
+        exists(/databases/$(database)/documents/studentAccounts/$(uid)) &&
+        get(/databases/$(database)/documents/studentAccounts/$(uid)).data.status == 'approved';
     }
 
     function isActiveClassDelegate(studentUid, classLevel) {
@@ -477,7 +496,9 @@ service cloud.firestore {
           'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
           'firstName', 'fatherName', 'grandfatherName',
           'fullName', 'baptismalName', 'gender', 'age', 'ageGroup', 'studyMode', 'department',
-          'notes', 'profile', 'status', 'rejectionReason', 'createdAt', 'updatedAt'
+          'notes', 'profile', 'status', 'rejectionReason',
+          'firstLoginAtMs', 'lastLoginAtMs', 'lastActiveAtMs', 'totalActiveSeconds', 'loginCount',
+          'createdAt', 'updatedAt'
         ]) &&
         data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
         data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
@@ -497,6 +518,11 @@ service cloud.firestore {
         (!('profile' in data) || isValidStudentProfile(data.profile)) &&
         data.status in ['pending', 'reviewed', 'approved', 'rejected', 'archived'] &&
         (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('firstLoginAtMs' in data) || ((data.firstLoginAtMs is int || data.firstLoginAtMs is float) && data.firstLoginAtMs >= 0)) &&
+        (!('lastLoginAtMs' in data) || ((data.lastLoginAtMs is int || data.lastLoginAtMs is float) && data.lastLoginAtMs >= 0)) &&
+        (!('lastActiveAtMs' in data) || ((data.lastActiveAtMs is int || data.lastActiveAtMs is float) && data.lastActiveAtMs >= 0)) &&
+        (!('totalActiveSeconds' in data) || ((data.totalActiveSeconds is int || data.totalActiveSeconds is float) && data.totalActiveSeconds >= 0 && data.totalActiveSeconds <= 1000000000)) &&
+        (!('loginCount' in data) || ((data.loginCount is int || data.loginCount is float) && data.loginCount >= 0 && data.loginCount <= 10000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1362,6 +1388,170 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAdminDeviceEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['deviceId', 'label', 'registeredAt', 'lastSeenAt']) &&
+        entry.keys().hasOnly(['deviceId', 'label', 'registeredAt', 'lastSeenAt']) &&
+        isValidId(entry.deviceId) &&
+        entry.deviceId.size() >= 6 && entry.deviceId.size() <= 80 &&
+        entry.label is string && entry.label.size() >= 2 && entry.label.size() <= 80 &&
+        entry.registeredAt is string && entry.registeredAt.size() >= 10 && entry.registeredAt.size() <= 40 &&
+        entry.lastSeenAt is string && entry.lastSeenAt.size() >= 10 && entry.lastSeenAt.size() <= 40;
+    }
+
+    function isValidAdminDeviceList(devices) {
+      return devices is list &&
+        devices.size() <= 2 &&
+        (devices.size() == 0 || isValidAdminDeviceEntry(devices[0])) &&
+        (devices.size() <= 1 || isValidAdminDeviceEntry(devices[1]));
+    }
+
+    function isValidAdminAccount(data) {
+      return data.keys().hasAll([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'fullName', 'baptismalName', 'role', 'status',
+          'ownerEmail', 'authorizedDevices', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'fullName', 'baptismalName', 'role', 'status',
+          'ownerEmail', 'phoneVerified', 'googleUid', 'googleEmail',
+          'assignedScope', 'approvedByUid', 'rejectionReason',
+          'authorizedDevices', 'createdAt', 'updatedAt'
+        ]) &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() == 64 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.baptismalName is string && data.baptismalName.size() <= 100 &&
+        data.role in ['super_admin', 'client_admin'] &&
+        data.status in ['pending', 'approved', 'rejected', 'disabled'] &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160 &&
+        (!('phoneVerified' in data) || data.phoneVerified is bool) &&
+        (!('googleUid' in data) || (data.googleUid is string && data.googleUid.size() <= 128 && (data.googleUid == '' || isValidId(data.googleUid)))) &&
+        (!('googleEmail' in data) || (data.googleEmail is string && data.googleEmail.size() <= 160)) &&
+        (!('assignedScope' in data) || data.assignedScope == 'all' || isOfficialDept(data.assignedScope)) &&
+        (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128 && (data.approvedByUid == '' || isValidId(data.approvedByUid)))) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400)) &&
+        isValidAdminDeviceList(data.authorizedDevices) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUidMap(data) {
+      return data.keys().hasAll([
+          'accountId', 'phoneKey', 'fullName', 'role',
+          'status', 'assignedScope', 'approvedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'accountId', 'phoneKey', 'fullName', 'role',
+          'status', 'assignedScope', 'approvedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.accountId is string && data.accountId.matches('^adm_[0-9]{9,15}$') &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.role == 'client_admin' &&
+        data.status in ['pending', 'approved', 'rejected', 'disabled'] &&
+        (data.assignedScope == 'all' || isOfficialDept(data.assignedScope)) &&
+        isValidId(data.approvedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDeviceLock(data) {
+      return data.keys().hasAll([
+          'ownerEmail', 'authorizedDevices', 'maxDevices', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerEmail', 'authorizedDevices', 'maxDevices', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160 &&
+        isValidAdminDeviceList(data.authorizedDevices) &&
+        data.maxDevices == 2 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentChatRoom(data) {
+      return data.keys().hasAll([
+          'roomType', 'title', 'description', 'classScope', 'isOpenToClass',
+          'member1Uid', 'member2Uid', 'participantUids', 'participantNames',
+          'createdByUid', 'createdByName', 'lastMessageText',
+          'lastMessageSenderUid', 'lastMessageSenderName',
+          'lastMessageAtMs', 'messageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomType', 'title', 'description', 'classScope', 'isOpenToClass',
+          'member1Uid', 'member2Uid', 'participantUids', 'participantNames',
+          'createdByUid', 'createdByName', 'lastMessageText',
+          'lastMessageSenderUid', 'lastMessageSenderName',
+          'lastMessageAtMs', 'messageCount',
+          'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageSenderName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.roomType in ['group', 'direct'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 240 &&
+        (data.classScope == 'all' || isValidClassLevel(data.classScope)) &&
+        data.isOpenToClass is bool &&
+        data.member1Uid is string && data.member1Uid.size() <= 64 &&
+        data.member2Uid is string && data.member2Uid.size() <= 64 &&
+        (data.roomType != 'direct' || (
+          data.isOpenToClass == false &&
+          data.member1Uid.matches('^stu_[0-9]{9,15}$') &&
+          data.member2Uid.matches('^stu_[0-9]{9,15}$') &&
+          data.member1Uid < data.member2Uid
+        )) &&
+        data.participantUids is list && data.participantUids.size() <= 50 &&
+        data.participantNames is map && data.participantNames.keys().size() <= 50 &&
+        isValidId(data.createdByUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.lastMessageText is string && data.lastMessageText.size() <= 180 &&
+        data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 64 &&
+        data.lastMessageSenderName is string && data.lastMessageSenderName.size() <= 120 &&
+        (data.lastMessageAtMs is int || data.lastMessageAtMs is float) && data.lastMessageAtMs >= 0 &&
+        (data.messageCount is int || data.messageCount is float) && data.messageCount >= 0 && data.messageCount <= 1000000 &&
+        (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128)) &&
+        (!('pinnedMessageText' in data) || (data.pinnedMessageText is string && data.pinnedMessageText.size() <= 200)) &&
+        (!('pinnedMessageSenderName' in data) || (data.pinnedMessageSenderName is string && data.pinnedMessageSenderName.size() <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentChatMessage(data) {
+      return data.keys().hasAll([
+          'roomId', 'roomType', 'senderUid', 'senderName',
+          'senderBaptismalName', 'senderClassLevel', 'recipientUid',
+          'text', 'replyToId', 'replyToSenderName', 'replyToSnippet',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'roomType', 'senderUid', 'senderName',
+          'senderBaptismalName', 'senderClassLevel', 'recipientUid',
+          'text', 'replyToId', 'replyToSenderName', 'replyToSnippet',
+          'forwardedFromName', 'editedAtMs', 'reactions',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.roomId) &&
+        data.roomType in ['group', 'direct'] &&
+        data.senderUid is string && data.senderUid.matches('^stu_[0-9]{9,15}$') &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.senderBaptismalName is string && data.senderBaptismalName.size() <= 100 &&
+        isValidClassLevel(data.senderClassLevel) &&
+        data.recipientUid is string && data.recipientUid.size() <= 64 &&
+        (data.roomType != 'direct' || data.recipientUid.matches('^stu_[0-9]{9,15}$')) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.replyToId is string && data.replyToId.size() <= 128 &&
+        data.replyToSenderName is string && data.replyToSenderName.size() <= 120 &&
+        data.replyToSnippet is string && data.replyToSnippet.size() <= 160 &&
+        (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 120)) &&
+        (!('editedAtMs' in data) || ((data.editedAtMs is int || data.editedAtMs is float) && data.editedAtMs >= 0)) &&
+        (!('reactions' in data) || (data.reactions is map && data.reactions.keys().size() <= 10)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collections ---
     match /teachings/{teachingId} {
       allow get, list: if true;
@@ -1444,7 +1634,7 @@ service cloud.firestore {
         (isEmailVerified() && existing().applicantUid == request.auth.uid)
       );
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         existing().applicantUid == request.auth.uid
       );
       allow create: if isEmailVerified() &&
@@ -1512,7 +1702,7 @@ service cloud.firestore {
     match /deptRecords/{recordId} {
       allow get: if isValidId(recordId) && isDeptStaff(existing().department);
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         existing().authorId == request.auth.uid ||
         request.auth.token.email in existing().authorizedEmails
       );
@@ -1674,7 +1864,7 @@ service cloud.firestore {
 
     match /studentAccounts/{accountId} {
       allow get: if isValidId(accountId);
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAnyActiveAdmin();
       allow create: if isValidId(accountId) &&
         isValidStudentAccount(incoming()) &&
         incoming().keys().hasAll(['firstName', 'fatherName', 'grandfatherName', 'gender', 'age', 'profile']) &&
@@ -1683,7 +1873,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().status == 'pending' ||
-          ((isBootstrappedAdmin() || isDeptStaff('hr_admin')) && incoming().status == 'approved')
+          ((isAnyActiveAdmin() || isDeptStaff('hr_admin')) && incoming().status == 'approved')
         );
       allow update: if isValidId(accountId) &&
         isValidStudentAccount(incoming()) &&
@@ -1693,7 +1883,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
             incoming().passwordSalt == existing().passwordSalt &&
             incoming().passwordHash == existing().passwordHash &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1703,7 +1893,7 @@ service cloud.firestore {
             ])
           ) ||
           (
-            (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
             incoming().status == existing().status &&
             incoming().department == existing().department &&
             incoming().ageGroup == existing().ageGroup &&
@@ -1735,9 +1925,26 @@ service cloud.firestore {
               'firstName', 'fatherName', 'grandfatherName', 'fullName', 'baptismalName',
               'gender', 'age', 'ageGroup', 'studyMode', 'notes', 'profile', 'status', 'rejectionReason', 'updatedAt'
             ])
+          ) ||
+          (
+            existing().status in ['pending', 'reviewed', 'approved'] &&
+            incoming().status == existing().status &&
+            incoming().ageGroup == existing().ageGroup &&
+            incoming().department == existing().department &&
+            incoming().baptismalName == existing().baptismalName &&
+            incoming().fullName == existing().fullName &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            (!('firstLoginAtMs' in existing()) || incoming().firstLoginAtMs == existing().firstLoginAtMs) &&
+            (!('totalActiveSeconds' in existing()) || incoming().totalActiveSeconds >= existing().totalActiveSeconds) &&
+            (!('loginCount' in existing()) || incoming().loginCount >= existing().loginCount) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstLoginAtMs', 'lastLoginAtMs', 'lastActiveAtMs',
+              'totalActiveSeconds', 'loginCount', 'updatedAt'
+            ])
           )
         );
-      allow delete: if isValidId(accountId) && (isBootstrappedAdmin() || isDeptStaff('hr_admin'));
+      allow delete: if isValidId(accountId) && (isAnyActiveAdmin() || isDeptStaff('hr_admin'));
     }
 
     match /departmentLocks/{deptId} {
@@ -1803,7 +2010,7 @@ service cloud.firestore {
       allow get, list: if existing().isActive == true ||
         (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
         (existing().authorId >= 'stu_0' && existing().authorId < 'stu_:') ||
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().authorId == request.auth.uid);
       allow create: if isValidId(notificationId) &&
         isValidStudentNotification(incoming()) &&
@@ -1813,7 +2020,7 @@ service cloud.firestore {
           (
             incoming().authorId == request.auth.uid &&
             (
-              isBootstrappedAdmin() ||
+              isAnyActiveAdmin() ||
               (incoming().senderDepartment == 'teacher' && isTeacher()) ||
               (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
             )
@@ -1832,7 +2039,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           (existing().senderDepartment == 'teacher' && isTeacher()) ||
           (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
           (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
@@ -1847,7 +2054,7 @@ service cloud.firestore {
           'title', 'message', 'senderName', 'targetClassLevel', 'targetDepartment', 'priority', 'isActive', 'updatedAt'
         ]);
       allow delete: if isValidId(notificationId) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (existing().senderDepartment == 'teacher' && isTeacher()) ||
         (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
         (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
@@ -1871,7 +2078,7 @@ service cloud.firestore {
         (existing().recordedByUid >= 'stu_0' && existing().recordedByUid < 'stu_:') ||
         (existing().department == 'education_training' && isTeacher()) || (
         isEmailVerified() && (
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           existing().recordedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
@@ -1930,20 +2137,30 @@ service cloud.firestore {
 
     match /studentDirectory/{studentUid} {
       allow get: if isValidId(studentUid) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         isDeptStaff('hr_admin') ||
         existing().status == 'approved'
       );
-      allow list: if isBootstrappedAdmin() || existing().status == 'approved';
+      allow list: if isAnyActiveAdmin() || existing().status == 'approved';
       allow create: if isValidId(studentUid) &&
-        (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
         isValidStudentDirectory(incoming()) &&
         incoming().studentUid == studentUid &&
-        incoming().updatedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
+            incoming().updatedByUid == request.auth.uid
+          ) ||
+          (
+            isApprovedStudentUid(studentUid) &&
+            incoming().updatedByUid == studentUid &&
+            incoming().status == 'approved' &&
+            incoming().fullName == get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.fullName
+          )
+        );
       allow update: if isValidId(studentUid) &&
-        (isBootstrappedAdmin() || isDeptStaff('hr_admin')) &&
+        (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
         isValidStudentDirectory(incoming()) &&
         incoming().studentUid == existing().studentUid &&
         incoming().createdAt == existing().createdAt &&
@@ -1952,17 +2169,17 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'baptismalName', 'classLevel', 'studyMode', 'department', 'status', 'updatedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(studentUid) && (isBootstrappedAdmin() || isDeptStaff('hr_admin'));
+      allow delete: if isValidId(studentUid) && (isAnyActiveAdmin() || isDeptStaff('hr_admin'));
     }
 
     match /studentAlerts/{alertId} {
       allow get: if isValidId(alertId) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().authorId == request.auth.uid) ||
         existing().studentUid.matches('^stu_[0-9]{9,15}$')
       );
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().authorId == request.auth.uid);
       allow create: if isValidId(alertId) &&
         isValidStudentAlert(incoming()) &&
@@ -1970,7 +2187,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           (incoming().senderDepartment == 'teacher' && isTeacher()) ||
           (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
         );
@@ -1991,11 +2208,11 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']) &&
         (
           existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           (isEmailVerified() && existing().authorId == request.auth.uid)
         );
       allow delete: if isValidId(alertId) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().authorId == request.auth.uid)
       );
     }
@@ -2050,7 +2267,7 @@ service cloud.firestore {
       );
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
         isEmailVerified() && (
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           existing().issuedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
@@ -2202,7 +2419,7 @@ service cloud.firestore {
       );
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
         isEmailVerified() && (
-          isBootstrappedAdmin() ||
+          isAnyActiveAdmin() ||
           existing().recordedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
@@ -2232,7 +2449,7 @@ service cloud.firestore {
     match /schoolExpenses/{expenseId} {
       allow get: if isValidId(expenseId) && isDeptStaff('finance_property');
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         existing().recordedByUid == request.auth.uid ||
         request.auth.token.email in existing().staffEmails
       );
@@ -2305,22 +2522,22 @@ service cloud.firestore {
 
     match /teachers/{teacherUid} {
       allow get: if isValidId(teacherUid) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && request.auth.uid == teacherUid)
       );
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         existing().uid == request.auth.uid
       );
       allow create: if isValidId(teacherUid) &&
-        isBootstrappedAdmin() &&
+        isAnyActiveAdmin() &&
         isValidTeacherRecord(incoming()) &&
         teacherUid == incoming().uid &&
         incoming().addedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(teacherUid) &&
-        isBootstrappedAdmin() &&
+        isAnyActiveAdmin() &&
         isValidTeacherRecord(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -2331,16 +2548,16 @@ service cloud.firestore {
           'specialization', 'assignedClasses', 'assignedSubjects',
           'status', 'addedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(teacherUid) && isBootstrappedAdmin();
+      allow delete: if isValidId(teacherUid) && isAnyActiveAdmin();
     }
 
     match /teacherAccessRequests/{requestId} {
       allow get: if isValidId(requestId) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().uid == request.auth.uid)
       );
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         existing().uid == request.auth.uid
       );
       allow create: if isEmailVerified() &&
@@ -2352,7 +2569,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(requestId) &&
-        isBootstrappedAdmin() &&
+        isAnyActiveAdmin() &&
         isValidTeacherAccessRequest(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
@@ -2362,14 +2579,14 @@ service cloud.firestore {
           'status', 'assignedClasses', 'assignedSubjects', 'updatedAt'
         ]);
       allow delete: if isValidId(requestId) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isEmailVerified() && existing().uid == request.auth.uid)
       );
     }
 
     match /teacherAccounts/{accountId} {
       allow get: if isValidId(accountId);
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAnyActiveAdmin();
       allow create: if isValidId(accountId) &&
         isValidTeacherAccount(incoming()) &&
         accountId == ('tea_' + incoming().phoneKey) &&
@@ -2377,7 +2594,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().status == 'pending' ||
-          (isBootstrappedAdmin() && incoming().status == 'approved')
+          (isAnyActiveAdmin() && incoming().status == 'approved')
         );
       allow update: if isValidId(accountId) &&
         isValidTeacherAccount(incoming()) &&
@@ -2387,7 +2604,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            isBootstrappedAdmin() &&
+            isAnyActiveAdmin() &&
             incoming().passwordSalt == existing().passwordSalt &&
             incoming().passwordHash == existing().passwordHash &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2396,7 +2613,7 @@ service cloud.firestore {
             ])
           ) ||
           (
-            isBootstrappedAdmin() &&
+            isAnyActiveAdmin() &&
             incoming().status == existing().status &&
             incoming().fullName == existing().fullName &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2435,12 +2652,12 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(accountId) && isBootstrappedAdmin();
+      allow delete: if isValidId(accountId) && isAnyActiveAdmin();
     }
 
     match /pinResetRequests/{requestId} {
-      allow get: if isValidId(requestId) && isBootstrappedAdmin();
-      allow list: if isBootstrappedAdmin();
+      allow get: if isValidId(requestId) && isAnyActiveAdmin();
+      allow list: if isAnyActiveAdmin();
       allow create: if isValidId(requestId) &&
         isValidPinResetRequest(incoming()) &&
         incoming().status == 'pending' &&
@@ -2459,7 +2676,7 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(requestId) &&
-        isBootstrappedAdmin() &&
+        isAnyActiveAdmin() &&
         isValidPinResetRequest(incoming()) &&
         incoming().accountRole == existing().accountRole &&
         incoming().phoneKey == existing().phoneKey &&
@@ -2469,7 +2686,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'resolvedByUid', 'adminNote', 'updatedAt'
         ]);
-      allow delete: if isValidId(requestId) && isBootstrappedAdmin();
+      allow delete: if isValidId(requestId) && isAnyActiveAdmin();
     }
 
     match /classTimetables/{entryId} {
@@ -2635,7 +2852,7 @@ service cloud.firestore {
 
     match /studentDelegates/{studentUid} {
       allow get: if isValidId(studentUid);
-      allow list: if isBootstrappedAdmin() ||
+      allow list: if isAnyActiveAdmin() ||
         isDeptStaff('hr_admin') ||
         isTeacher() ||
         existing().status == 'active';
@@ -2647,7 +2864,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          ((isBootstrappedAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          ((isAnyActiveAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
           isApprovedPhoneTeacher(incoming().assignedByUid)
         );
       allow update: if isValidId(studentUid) &&
@@ -2656,7 +2873,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          ((isBootstrappedAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          ((isAnyActiveAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
           isApprovedPhoneTeacher(incoming().assignedByUid)
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2665,7 +2882,7 @@ service cloud.firestore {
           'canLogClassReport', 'status', 'assignedByUid', 'assignedByName', 'updatedAt'
         ]);
       allow delete: if isValidId(studentUid) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         isDeptStaff('hr_admin') ||
         isTeacher() ||
         (existing().assignedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().assignedByUid))
@@ -2713,8 +2930,8 @@ service cloud.firestore {
     }
 
     match /contactMessages/{messageId} {
-      allow get: if isValidId(messageId) && (isBootstrappedAdmin() || isDeptStaff('info_relations'));
-      allow list: if isBootstrappedAdmin() || isDeptStaff('info_relations');
+      allow get: if isValidId(messageId) && (isAnyActiveAdmin() || isDeptStaff('info_relations'));
+      allow list: if isAnyActiveAdmin() || isDeptStaff('info_relations');
       allow create: if isValidId(messageId) &&
         isValidContactMessage(incoming()) &&
         incoming().status == 'new' &&
@@ -2723,7 +2940,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(messageId) &&
-        (isBootstrappedAdmin() || isDeptStaff('info_relations')) &&
+        (isAnyActiveAdmin() || isDeptStaff('info_relations')) &&
         isValidContactMessage(incoming()) &&
         incoming().fullName == existing().fullName &&
         incoming().phone == existing().phone &&
@@ -2735,20 +2952,20 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'adminNote', 'resolvedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(messageId) && (isBootstrappedAdmin() || isDeptStaff('info_relations'));
+      allow delete: if isValidId(messageId) && (isAnyActiveAdmin() || isDeptStaff('info_relations'));
     }
 
     match /galleryPhotos/{photoId} {
       allow get: if isValidId(photoId);
       allow list: if true;
       allow create: if isValidId(photoId) &&
-        (isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
+        (isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
         isValidGalleryPhoto(incoming()) &&
         incoming().authorId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(photoId) &&
-        (isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
+        (isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
         isValidGalleryPhoto(incoming()) &&
         incoming().authorId == existing().authorId &&
         incoming().createdAt == existing().createdAt &&
@@ -2757,7 +2974,7 @@ service cloud.firestore {
           'titleAm', 'captionAm', 'category', 'imageUrl', 'takenDate', 'updatedAt'
         ]);
       allow delete: if isValidId(photoId) && (
-        isBootstrappedAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')
+        isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')
       );
     }
 
@@ -2765,14 +2982,14 @@ service cloud.firestore {
       allow get: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'];
       allow list: if true;
       allow create: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isBootstrappedAdmin() || isDeptStaff('education_training')) &&
+        (isAnyActiveAdmin() || isDeptStaff('education_training')) &&
         isValidClassCurriculum(incoming()) &&
         incoming().classLevel == classLevel &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isBootstrappedAdmin() || isDeptStaff('education_training')) &&
+        (isAnyActiveAdmin() || isDeptStaff('education_training')) &&
         isValidClassCurriculum(incoming()) &&
         incoming().classLevel == existing().classLevel &&
         incoming().createdAt == existing().createdAt &&
@@ -2782,7 +2999,7 @@ service cloud.firestore {
           'subjects', 'updatedByUid', 'updatedByName', 'updatedAt'
         ]);
       allow delete: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isBootstrappedAdmin() || isDeptStaff('education_training'));
+        (isAnyActiveAdmin() || isDeptStaff('education_training'));
     }
 
     match /subjectMarkSchemes/{schemeId} {
@@ -2844,7 +3061,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isValidId(txKey) && (
-        isBootstrappedAdmin() ||
+        isAnyActiveAdmin() ||
         (isDeptStaff('finance_property') && existing().status == 'pending')
       );
     }
@@ -2921,7 +3138,268 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(submissionId) && isBootstrappedAdmin();
+      allow delete: if isValidId(submissionId) && isAnyActiveAdmin();
+    }
+
+    match /adminAccounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isBootstrappedAdmin() ||
+        accountId.matches('^adm_[0-9]{9,15}$')
+      );
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(accountId) &&
+        isValidAdminAccount(incoming()) &&
+        accountId == ('adm_' + incoming().phoneKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isBootstrappedAdmin() &&
+            incoming().role == 'super_admin' &&
+            incoming().status == 'approved' &&
+            incoming().ownerEmail == request.auth.token.email.lower()
+          ) ||
+          (
+            isEmailVerified() &&
+            !isBootstrappedAdmin() &&
+            incoming().role == 'client_admin' &&
+            incoming().status == 'pending' &&
+            incoming().phoneVerified == true &&
+            incoming().googleUid == request.auth.uid &&
+            incoming().googleEmail == request.auth.token.email.lower() &&
+            incoming().ownerEmail == request.auth.token.email.lower() &&
+            incoming().approvedByUid == '' &&
+            incoming().rejectionReason == '' &&
+            incoming().authorizedDevices.size() == 0
+          )
+        );
+      allow update: if isValidId(accountId) &&
+        isValidAdminAccount(incoming()) &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().phone == existing().phone &&
+        incoming().role == existing().role &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isBootstrappedAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'authorizedDevices',
+              'status', 'fullName', 'baptismalName', 'assignedScope',
+              'approvedByUid', 'rejectionReason', 'updatedAt'
+            ])
+          ) ||
+          (
+            isApprovedClientAdmin() &&
+            existing().role == 'client_admin' &&
+            existing().status == 'approved' &&
+            existing().googleUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorizedDevices', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(accountId) && isBootstrappedAdmin();
+    }
+
+    match /adminUidMap/{uid} {
+      allow get: if isValidId(uid) && (
+        isBootstrappedAdmin() ||
+        (isEmailVerified() && request.auth.uid == uid)
+      );
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(uid) &&
+        isBootstrappedAdmin() &&
+        isValidAdminUidMap(incoming()) &&
+        incoming().approvedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isBootstrappedAdmin() &&
+        isValidAdminUidMap(incoming()) &&
+        incoming().accountId == existing().accountId &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().approvedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'status', 'assignedScope', 'approvedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    match /adminDeviceLocks/{lockId} {
+      allow get: if isValidId(lockId) && isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(lockId) &&
+        lockId == 'primary_super_admin' &&
+        isBootstrappedAdmin() &&
+        isValidAdminDeviceLock(incoming()) &&
+        incoming().ownerEmail == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(lockId) &&
+        lockId == 'primary_super_admin' &&
+        isBootstrappedAdmin() &&
+        isValidAdminDeviceLock(incoming()) &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().maxDevices == existing().maxDevices &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'authorizedDevices', 'updatedAt'
+        ]);
+      allow delete: if isValidId(lockId) && lockId == 'primary_super_admin' && isBootstrappedAdmin();
+    }
+
+    match /studentChatRooms/{roomId} {
+      allow get: if isValidId(roomId) && (
+        resource == null ||
+        isAnyActiveAdmin() ||
+        existing().roomType == 'group' ||
+        (
+          existing().roomType == 'direct' &&
+          existing().member1Uid.matches('^stu_[0-9]{9,15}$') &&
+          existing().member2Uid.matches('^stu_[0-9]{9,15}$')
+        )
+      );
+      allow list: if isAnyActiveAdmin() ||
+        existing().roomType == 'group' ||
+        (existing().member1Uid >= 'stu_0' && existing().member1Uid < 'stu_:') ||
+        (existing().member2Uid >= 'stu_0' && existing().member2Uid < 'stu_:');
+      allow create: if isValidId(roomId) &&
+        isValidStudentChatRoom(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isApprovedStudentUid(incoming().createdByUid) &&
+        (
+          (
+            incoming().roomType == 'direct' &&
+            roomId == ('dm_' + incoming().member1Uid + '_' + incoming().member2Uid) &&
+            isApprovedStudentUid(incoming().member1Uid) &&
+            isApprovedStudentUid(incoming().member2Uid) &&
+            (incoming().createdByUid == incoming().member1Uid || incoming().createdByUid == incoming().member2Uid)
+          ) ||
+          (
+            incoming().roomType == 'group' &&
+            (
+              roomId.matches('^grp_c_[a-zA-Z0-9_]+$') ||
+              roomId in ['grp_all_students', 'grp_class_kedamay', 'grp_class_kaelay', 'grp_class_salsay', 'grp_class_rabay']
+            )
+          )
+        );
+      allow update: if isValidId(roomId) &&
+        isValidStudentChatRoom(incoming()) &&
+        incoming().roomType == existing().roomType &&
+        incoming().member1Uid == existing().member1Uid &&
+        incoming().member2Uid == existing().member2Uid &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastMessageText', 'lastMessageSenderUid', 'lastMessageSenderName',
+                'lastMessageAtMs', 'messageCount', 'updatedAt'
+              ]) &&
+              (
+                incoming().lastMessageSenderUid == '' ||
+                (
+                  isApprovedStudentUid(incoming().lastMessageSenderUid) &&
+                  (
+                    (
+                      existing().roomType == 'group' &&
+                      (
+                        existing().isOpenToClass == true ||
+                        incoming().lastMessageSenderUid == existing().createdByUid ||
+                        incoming().lastMessageSenderUid in existing().participantUids
+                      )
+                    ) ||
+                    incoming().lastMessageSenderUid == existing().member1Uid ||
+                    incoming().lastMessageSenderUid == existing().member2Uid
+                  )
+                )
+              )
+            ) ||
+            (
+              existing().roomType == 'group' &&
+              isApprovedStudentUid(existing().createdByUid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'participantUids', 'participantNames', 'title', 'description', 'updatedAt'
+              ]) &&
+              (
+                existing().isOpenToClass == false ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'updatedAt'])
+              )
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageSenderName', 'updatedAt'
+              ])
+            )
+          );
+      allow delete: if isValidId(roomId) && (
+        isAnyActiveAdmin() ||
+        (
+          existing().roomType == 'group' &&
+          roomId.matches('^grp_c_[a-zA-Z0-9_]+$') &&
+          isApprovedStudentUid(existing().createdByUid)
+        )
+      );
+    }
+
+    match /studentChatMessages/{messageId} {
+      allow get: if isValidId(messageId) && (
+        resource == null ||
+        isAnyActiveAdmin() ||
+        existing().senderUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if isAnyActiveAdmin() ||
+        (existing().roomId >= 'dm_' && existing().roomId < 'dn_') ||
+        (existing().roomId >= 'grp_' && existing().roomId < 'grq_');
+      allow create: if isValidId(messageId) &&
+        isValidStudentChatMessage(incoming()) &&
+        isApprovedStudentUid(incoming().senderUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          exists(/databases/$(database)/documents/studentChatRooms/$(incoming().roomId)) ||
+          existsAfter(/databases/$(database)/documents/studentChatRooms/$(incoming().roomId))
+        ) &&
+        (
+          incoming().roomType == 'group' ||
+          (
+            incoming().roomType == 'direct' &&
+            isApprovedStudentUid(incoming().recipientUid) &&
+            incoming().recipientUid != incoming().senderUid
+          )
+        );
+      allow update: if isValidId(messageId) &&
+        isValidStudentChatMessage(incoming()) &&
+        incoming().roomId == existing().roomId &&
+        incoming().roomType == existing().roomType &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().senderName == existing().senderName &&
+        incoming().senderBaptismalName == existing().senderBaptismalName &&
+        incoming().senderClassLevel == existing().senderClassLevel &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().replyToId == existing().replyToId &&
+        incoming().replyToSenderName == existing().replyToSenderName &&
+        incoming().replyToSnippet == existing().replyToSnippet &&
+        (!('forwardedFromName' in incoming()) || ('forwardedFromName' in existing() && incoming().forwardedFromName == existing().forwardedFromName)) &&
+        (!('forwardedFromName' in existing()) || 'forwardedFromName' in incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isApprovedStudentUid(existing().senderUid) &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAtMs', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
+        );
+      allow delete: if isValidId(messageId) && (
+        isAnyActiveAdmin() ||
+        isApprovedStudentUid(existing().senderUid)
+      );
     }
   }
 }

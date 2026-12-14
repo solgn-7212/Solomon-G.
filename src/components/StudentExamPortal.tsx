@@ -14,6 +14,7 @@ import {
   Lock,
   LogOut,
   MessageCircleQuestion,
+  MessagesSquare,
   ShieldCheck,
   UserCheck,
   XCircle,
@@ -47,7 +48,9 @@ import {
   StudentAlert,
   StudentAnnualResult,
   StudentCertificate,
+  StudentChatRoom,
   StudentDelegate,
+  StudentDirectoryEntry,
   StudentPaymentSubmission,
   StudentSession,
 } from '../types';
@@ -60,6 +63,7 @@ import { StudentAbsenceExcusePanel } from './StudentAbsenceExcusePanel';
 import { StudentAttendanceHeatmap } from './StudentAttendanceHeatmap';
 import { StudentDelegateWorkspace } from './StudentDelegateWorkspace';
 import { StudentAssignmentsPanel } from './student/StudentAssignmentsPanel';
+import { StudentChatPanel } from './student/StudentChatPanel';
 import { StudentContributionsPanel } from './student/StudentContributionsPanel';
 import { StudentProfilePanel } from './student/StudentProfilePanel';
 import { StudentSpiritualQaPanel } from './student/StudentSpiritualQaPanel';
@@ -86,18 +90,27 @@ interface StudentExamPortalProps {
   personalAlerts?: StudentAlert[];
   myQuestions?: SpiritualQuestion[];
   faqQuestions?: SpiritualQuestion[];
+  studentDirectory?: StudentDirectoryEntry[];
+  chatGroupRooms?: StudentChatRoom[];
+  chatDirectRooms?: StudentChatRoom[];
+  chatReadMap?: Record<string, number>;
+  unreadChatCount?: number;
+  onMarkChatRoomRead?: (roomId: string, atMs?: number) => void;
   hideExamsTab?: boolean;
   initialExamId?: string | null;
   onConsumeInitialExam?: () => void;
+  initialTab?: StudentTab | null;
+  onConsumeInitialTab?: () => void;
 }
 
-type StudentTab =
+export type StudentTab =
   | 'take_exam'
   | 'my_grades'
   | 'assignments'
   | 'my_attendance'
   | 'contributions'
   | 'spiritual_qa'
+  | 'student_chat'
   | 'my_profile'
   | 'delegate';
 
@@ -153,9 +166,17 @@ export function StudentExamPortal({
   personalAlerts = [],
   myQuestions = [],
   faqQuestions = [],
+  studentDirectory = [],
+  chatGroupRooms = [],
+  chatDirectRooms = [],
+  chatReadMap = {},
+  unreadChatCount = 0,
+  onMarkChatRoomRead,
   hideExamsTab = false,
   initialExamId = null,
   onConsumeInitialExam,
+  initialTab = null,
+  onConsumeInitialTab,
 }: StudentExamPortalProps) {
   const t = UI_COPY.am;
   const isActiveDelegate = Boolean(
@@ -374,6 +395,27 @@ export function StudentExamPortal({
     onConsumeInitialExam?.();
   }, [initialExamId, hasPortalAccess, exams, submissions, onConsumeInitialExam]);
 
+  useEffect(() => {
+    if (!initialTab || !hasPortalAccess) return;
+    if (initialTab === 'take_exam' && effectiveHideExamsTab) {
+      setActiveTab('my_grades');
+    } else if (initialTab === 'delegate' && !isActiveDelegate) {
+      setActiveTab('my_grades');
+    } else {
+      setActiveTab(initialTab);
+    }
+    setActiveExamId(null);
+    setExamEndsAtMs(null);
+    setErrorMsg(null);
+    onConsumeInitialTab?.();
+  }, [
+    initialTab,
+    hasPortalAccess,
+    effectiveHideExamsTab,
+    isActiveDelegate,
+    onConsumeInitialTab,
+  ]);
+
   const handleSubmitExam = async (e: React.FormEvent) => {
     e.preventDefault();
     await performExamSubmit(false);
@@ -481,8 +523,8 @@ export function StudentExamPortal({
             </div>
           )}
 
-          {/* Single-Row Clean Editorial Tabs */}
-          <div className="flex items-center gap-1 sm:gap-2 border-b border-[#DFCFAF] overflow-x-auto">
+          {/* Clean Editorial Tabs */}
+          <div className="flex items-center gap-1 sm:gap-2 border-b border-[#DFCFAF] overflow-x-auto md:overflow-visible md:flex-wrap">
             {!effectiveHideExamsTab && (
               <button
                 type="button"
@@ -614,6 +656,29 @@ export function StudentExamPortal({
             >
               <MessageCircleQuestion className="w-4 h-4" />
               <span>ጥያቄና መልስ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('student_chat');
+                setActiveExamId(null);
+                setExamEndsAtMs(null);
+                setErrorMsg(null);
+              }}
+              className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'student_chat'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
+              }`}
+            >
+              <MessagesSquare className="w-4 h-4" />
+              <span>የተማሪዎች ውይይት</span>
+              {unreadChatCount > 0 && (
+                <span className="font-mono text-xs tabular-nums font-bold text-[#8B1E1E]">
+                  {unreadChatCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -1428,6 +1493,17 @@ export function StudentExamPortal({
             />
           )}
 
+          {activeTab === 'student_chat' && studentSession && (
+            <StudentChatPanel
+              studentSession={studentSession}
+              studentDirectory={studentDirectory}
+              groupRoomsProp={chatGroupRooms}
+              directRoomsProp={chatDirectRooms}
+              chatReadMap={chatReadMap}
+              onMarkRoomRead={onMarkChatRoomRead}
+            />
+          )}
+
           {/* =================================================================
               TAB 6: STUDENT SELF-SERVICE PROFILE, SLIP PDF & PASSWORD CHANGE
              ================================================================= */}
@@ -1469,7 +1545,7 @@ export function StudentExamPortal({
                       ሳምንታዊ የመርሐግብር ተገኝነት ዝርዝር ({attendanceRecords.length})
                     </h3>
                     <span className="text-xs font-mono tabular-nums text-[#5C4E3D]">
-                      ተገኝቷል:{' '}
+                      <span title="ተገኝቷል" aria-label="ተገኝቷል" className="font-bold text-emerald-700">✓</span>:{' '}
                       <strong className="text-emerald-700">
                         {
                           attendanceRecords.filter(
@@ -1492,22 +1568,11 @@ export function StudentExamPortal({
                       </thead>
                       <tbody className="divide-y divide-[#DFCFAF]">
                         {attendanceRecords.slice(0, 50).map((att) => {
-                          const statusLabel =
-                            att.status === 'present'
-                              ? '✓ ተገኝቷል'
-                              : att.status === 'late'
-                              ? '◷ ዘግይቷል'
-                              : att.status === 'excused'
-                              ? '◎ በፈቃድ'
-                              : '✕ ቀርቷል';
-                          const badgeCls =
-                            att.status === 'present'
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                              : att.status === 'late'
-                              ? 'bg-amber-50 text-amber-800 border-amber-300'
-                              : att.status === 'excused'
-                              ? 'bg-blue-50 text-[#0B53A6] border-blue-200'
-                              : 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35';
+                          const isPresent = att.status === 'present' || att.status === 'late';
+                          const statusLabel = isPresent ? '✓' : '✕';
+                          const badgeCls = isPresent
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35';
                           return (
                             <tr key={att.id} className="hover:bg-[#FBF4E2]/45">
                               <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#5C4E3D] whitespace-nowrap">

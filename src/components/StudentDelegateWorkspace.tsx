@@ -53,22 +53,26 @@ type DelegateTab = 'attendance' | 'excuses' | 'alerts' | 'reports';
 
 const ATTENDANCE_STATUS_META: Record<
   AttendanceStatus,
-  { labelAm: string; activeCls: string }
+  { labelAm: string; ariaLabelAm: string; activeCls: string }
 > = {
   present: {
-    labelAm: 'ተገኝቷል',
+    labelAm: '✓',
+    ariaLabelAm: 'ተገኝቷል',
     activeCls: 'bg-emerald-700 text-white border-emerald-700',
   },
   late: {
-    labelAm: 'ዘግይቷል',
-    activeCls: 'bg-amber-600 text-white border-amber-600',
+    labelAm: '✓',
+    ariaLabelAm: 'ተገኝቷል',
+    activeCls: 'bg-emerald-700 text-white border-emerald-700',
   },
   excused: {
-    labelAm: 'በፈቃድ',
-    activeCls: 'bg-[#0B53A6] text-white border-[#0B53A6]',
+    labelAm: '✕',
+    ariaLabelAm: 'ቀርቷል',
+    activeCls: 'bg-[#8B1E1E] text-white border-[#8B1E1E]',
   },
   absent: {
-    labelAm: 'ቀርቷል',
+    labelAm: '✕',
+    ariaLabelAm: 'ቀርቷል',
     activeCls: 'bg-[#8B1E1E] text-white border-[#8B1E1E]',
   },
 };
@@ -188,7 +192,8 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
         setExistingRecordsById(recMap);
         const nextStatus: Record<string, AttendanceStatus> = {};
         recMap.forEach((rec) => {
-          nextStatus[rec.studentUid] = rec.status;
+          nextStatus[rec.studentUid] =
+            rec.status === 'present' || rec.status === 'late' ? 'present' : 'absent';
         });
         setDraftStatusMap(nextStatus);
       })
@@ -543,10 +548,12 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
               <button
                 type="button"
                 onClick={() => handleMarkAllFiltered('present')}
+                title="ሁሉንም ✓"
+                aria-label={`ሁሉንም ✓ (${filteredRoster.length})`}
                 className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5" />
-                <span>ሁሉንም ተገኝቷል ({filteredRoster.length})</span>
+                <span>ሁሉም ✓ ({filteredRoster.length})</span>
               </button>
             </div>
 
@@ -586,7 +593,7 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
                       </div>
 
                       <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
-                        {(['present', 'late', 'excused', 'absent'] as AttendanceStatus[]).map(
+                        {(['present', 'absent'] as AttendanceStatus[]).map(
                           (statusKey) => {
                             const meta = ATTENDANCE_STATUS_META[statusKey];
                             const selected = curStatus === statusKey;
@@ -594,13 +601,15 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
                               <button
                                 key={statusKey}
                                 type="button"
+                                title={meta.ariaLabelAm}
+                                aria-label={meta.ariaLabelAm}
                                 onClick={() =>
                                   setDraftStatusMap((prev) => ({
                                     ...prev,
                                     [uid]: statusKey,
                                   }))
                                 }
-                                className={`px-2.5 py-1 text-xs font-semibold rounded border transition-colors cursor-pointer ${
+                                className={`px-3 py-1 text-xs font-bold min-w-[38px] text-center rounded border transition-colors cursor-pointer ${
                                   selected
                                     ? meta.activeCls
                                     : 'bg-[#FFFDF7] text-[#4A3E31] border-[#D4C29E] hover:bg-[#F3E7C9]'

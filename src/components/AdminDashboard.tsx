@@ -8,21 +8,29 @@ import {
   BookOpen,
   Calendar,
   CalendarDays,
+  CheckCircle2,
   ClipboardCheck,
   Clock,
   Coins,
+  Eye,
+  EyeOff,
   GraduationCap,
   Image,
   Inbox,
+  Laptop,
   LayoutDashboard,
   Lock,
   LogOut,
   MessageCircleQuestion,
   Music,
+  Phone,
   Plus,
   Receipt,
+  RefreshCw,
   Scale,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   TrendingDown,
   TrendingUp,
   UserPlus,
@@ -37,13 +45,18 @@ import { pickLang, UI_COPY } from '../data/translations';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
 import {
   AdminScaleCounts,
+  checkAdminPhoneExists,
   fetchAdminScaleCounts,
   fetchStudentRegistryStats,
   StudentRegistryStats,
 } from '../services/firestoreService';
 import {
   AbsenceRequest,
+  AdminAccount,
+  AdminAccountStatus,
+  AdminDeviceLock,
   AdminRecord,
+  AdminRole,
   Assignment,
   AssignmentSubmission,
   AttendanceRecord,
@@ -83,6 +96,7 @@ import {
   TeacherRecord,
   Teaching,
 } from '../types';
+import { getDeviceLabel, MAX_ADMIN_DEVICES } from '../utils/deviceLock';
 import { AdminWeeklyAttendanceTrendsChart } from './AdminWeeklyAttendanceTrendsChart';
 import { AdminAttendanceSection } from './admin/AdminAttendanceSection';
 import { AdminContactInboxSection } from './admin/AdminContactInboxSection';
@@ -110,6 +124,7 @@ import {
   EthiopianCrossMark,
   ManuscriptFiligreeDivider,
 } from './ManuscriptOrnaments';
+import { PhoneOtpVerificationStep, VerifiedPhoneResult } from './PhoneOtpVerificationStep';
 import { StudentNotificationManager } from './StudentNotificationManager';
 
 export type AdminTab =
@@ -162,6 +177,8 @@ interface AdminDashboardProps {
   lang: Language;
   user: User | null;
   isAdmin: boolean;
+  adminRole?: AdminRole | null;
+  clientAdminProfile?: AdminAccount | null;
   authLoading: boolean;
   onGoogleSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -204,6 +221,30 @@ interface AdminDashboardProps {
   contactMessages?: ContactMessage[];
   galleryPhotos?: GalleryPhoto[];
   onOpenTeacherPortal?: () => void;
+  adminDeviceStatus?: 'idle' | 'checking' | 'allowed' | 'blocked';
+  adminDeviceLock?: AdminDeviceLock | null;
+  adminAccounts?: AdminAccount[];
+  onAdminPhoneLogin?: (phone: string, password: string) => Promise<void>;
+  onAdminPhoneRegister?: (input: {
+    fullName: string;
+    baptismalName?: string;
+    phone: string;
+    password: string;
+  }) => Promise<AdminAccount>;
+  onClientAdminLogin?: (
+    phone: string,
+    password: string
+  ) => Promise<{ ok: boolean; status: AdminAccountStatus; account: AdminAccount }>;
+  onClientAdminRegister?: (input: {
+    fullName: string;
+    baptismalName?: string;
+    phone: string;
+    password: string;
+    assignedScope?: 'all' | OfficialDepartment;
+    phoneVerified: boolean;
+  }) => Promise<AdminAccount>;
+  onRemoveAdminDevice?: (deviceId: string) => Promise<void>;
+  onRecheckAdminDeviceSlot?: () => Promise<void>;
   initialTab?: AdminTab;
 }
 
@@ -211,6 +252,8 @@ export function AdminDashboard({
   lang,
   user,
   isAdmin,
+  adminRole = null,
+  clientAdminProfile = null,
   authLoading,
   onGoogleSignIn,
   onSignOut,
@@ -253,6 +296,15 @@ export function AdminDashboard({
   contactMessages = [],
   galleryPhotos = [],
   onOpenTeacherPortal,
+  adminDeviceStatus = 'allowed',
+  adminDeviceLock = null,
+  adminAccounts = [],
+  onAdminPhoneLogin,
+  onAdminPhoneRegister,
+  onClientAdminLogin,
+  onClientAdminRegister,
+  onRemoveAdminDevice,
+  onRecheckAdminDeviceSlot,
   initialTab = 'overview',
 }: AdminDashboardProps) {
   const t = UI_COPY[lang];
@@ -273,6 +325,23 @@ export function AdminDashboard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
+  const [authPortalRole, setAuthPortalRole] = useState<AdminRole>('super_admin');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [regFullName, setRegFullName] = useState('');
+  const [regBaptismalName, setRegBaptismalName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regAssignedScope, setRegAssignedScope] = useState<'all' | OfficialDepartment>('all');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [clientVerifiedPhone, setClientVerifiedPhone] = useState<VerifiedPhoneResult | null>(null);
+  const [pendingClientNoticeAcc, setPendingClientNoticeAcc] = useState<AdminAccount | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authFormError, setAuthFormError] = useState<string | null>(null);
+
   const [serverRegistryStats, setServerRegistryStats] = useState<StudentRegistryStats | null>(null);
   const [serverScaleCounts, setServerScaleCounts] = useState<AdminScaleCounts | null>(null);
 
@@ -282,7 +351,7 @@ export function AdminDashboard({
   }, []);
 
   const refreshServerCounts = useCallback(async () => {
-    if (!user || !isAdmin) return;
+    if (!user || !isAdmin || adminDeviceStatus !== 'allowed') return;
     try {
       const [regStats, scaleCounts] = await Promise.all([
         fetchStudentRegistryStats(),
@@ -293,7 +362,7 @@ export function AdminDashboard({
     } catch {
       // Fall back silently to bounded snapshot counts if aggregate call fails
     }
-  }, [user, isAdmin]);
+  }, [user, isAdmin, adminDeviceStatus]);
 
   useEffect(() => {
     refreshServerCounts();
@@ -478,11 +547,83 @@ export function AdminDashboard({
   }
 
   if (!user) {
+    const handlePhoneLoginSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setAuthFormError(null);
+      setPendingClientNoticeAcc(null);
+      setAuthBusy(true);
+      try {
+        if (authPortalRole === 'client_admin') {
+          if (!onClientAdminLogin) return;
+          const res = await onClientAdminLogin(loginPhone, loginPassword);
+          if (!res.ok) {
+            setPendingClientNoticeAcc(res.account);
+          }
+        } else {
+          if (!onAdminPhoneLogin) return;
+          await onAdminPhoneLogin(loginPhone, loginPassword);
+        }
+      } catch (err) {
+        setAuthFormError(err instanceof Error ? err.message : 'መግባት አልተቻለም።');
+      } finally {
+        setAuthBusy(false);
+      }
+    };
+
+    const handlePhoneRegisterSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setAuthFormError(null);
+      if (regPassword.trim().length < 4) {
+        setAuthFormError('የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+        return;
+      }
+      if (regPassword.trim() !== regConfirmPassword.trim()) {
+        setAuthFormError('ያስገቡት የይለፍ ቃል እና ማረጋገጫው አይዛመዱም።');
+        return;
+      }
+      setAuthBusy(true);
+      try {
+        if (authPortalRole === 'client_admin') {
+          if (!onClientAdminRegister) return;
+          if (!clientVerifiedPhone) {
+            setAuthFormError('እባክዎ መጀመሪያ የስልክ ቁጥርዎን በSMS OTP ኮድ ያረጋግጡ።');
+            return;
+          }
+          const created = await onClientAdminRegister({
+            fullName: regFullName,
+            baptismalName: regBaptismalName,
+            phone: clientVerifiedPhone.e164Phone,
+            password: regPassword,
+            assignedScope: regAssignedScope,
+            phoneVerified: true,
+          });
+          setPendingClientNoticeAcc(created);
+          setClientVerifiedPhone(null);
+          setRegFullName('');
+          setRegBaptismalName('');
+          setRegPassword('');
+          setRegConfirmPassword('');
+        } else {
+          if (!onAdminPhoneRegister) return;
+          await onAdminPhoneRegister({
+            fullName: regFullName,
+            baptismalName: regBaptismalName,
+            phone: regPhone,
+            password: regPassword,
+          });
+        }
+      } catch (err) {
+        setAuthFormError(err instanceof Error ? err.message : 'ምዝገባው አልተሳካም።');
+      } finally {
+        setAuthBusy(false);
+      }
+    };
+
     return (
       <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-4 sm:p-8">
         <BranaBookFrame className="max-w-lg w-full" spineClassName="w-4 sm:w-6" tickCount={4}>
           <div className="flex-1 brana-page p-5 sm:p-8">
-            <div className="border border-[#DFCFAF] rounded-lg p-6 sm:p-8 bg-white space-y-5 shadow-sm">
+            <div className="border border-[#DFCFAF] rounded-lg p-5 sm:p-7 bg-white space-y-5 shadow-sm">
               <div className="flex items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
                 <button
                   type="button"
@@ -497,28 +638,425 @@ export function AdminDashboard({
                 </span>
               </div>
 
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-[#8B1E1E]">
-                  ዋና አስተዳዳሪ እና የክፍላት መግቢያ
+              {/* Explicit Role Track Selector: Super Admin vs Client Admin */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#FBF4E2] border border-[#C9973E]/60 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthPortalRole('super_admin');
+                    setAuthMode('login');
+                    setAuthFormError(null);
+                    setPendingClientNoticeAcc(null);
+                  }}
+                  className={`px-3 py-2 text-xs font-bold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                    authPortalRole === 'super_admin'
+                      ? 'bg-[#8B1E1E] text-white shadow-xs'
+                      : 'text-[#5C4E3D] hover:text-[#1F1915]'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>ዋና አስተዳዳሪ (Super Admin)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthPortalRole('client_admin');
+                    setAuthMode('login');
+                    setAuthFormError(null);
+                    setPendingClientNoticeAcc(null);
+                  }}
+                  className={`px-3 py-2 text-xs font-bold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                    authPortalRole === 'client_admin'
+                      ? 'bg-[#0B53A6] text-white shadow-xs'
+                      : 'text-[#5C4E3D] hover:text-[#1F1915]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Client አስተዳዳሪ</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <p
+                  className={`text-xs font-bold ${
+                    authPortalRole === 'super_admin' ? 'text-[#8B1E1E]' : 'text-[#0B53A6]'
+                  }`}
+                >
+                  {authPortalRole === 'super_admin'
+                    ? `❖ ዋና አስተዳዳሪ (Super Admin · ሙሉ ቁጥጥር እና የ${MAX_ADMIN_DEVICES} መሣሪያ ገደብ)`
+                    : `❖ Client አስተዳዳሪ (Client Admin · በOTP የተረጋገጠ እና በዋና አስተዳዳሪ የሚጸድቅ)`}
                 </p>
                 <h1 className="text-2xl font-bold text-[#0B53A6] font-editorial flex items-center gap-2">
-                  <span>{t.admin.signInTitle}</span>
+                  <span>
+                    {authPortalRole === 'super_admin'
+                      ? 'የዋና አስተዳዳሪ መግቢያ'
+                      : 'የClient አስተዳዳሪ መግቢያ'}
+                  </span>
                   <EthiopianCrossMark className="w-5 h-5 shrink-0" />
                 </h1>
                 <ManuscriptFiligreeDivider compact className="max-w-xs" />
-                <p className="text-sm text-[#4A3E31] leading-relaxed">
-                  ዋና አስተዳዳሪው ሁሉንም 7 ክፍላትና የተማሪዎችን ሥራ ያስተዳድራል። የየክፍሉ አገልጋዮች ደግሞ በGoogle
-                  መለያቸው ሲገቡ ወደ ተመደቡበት ክፍል ብቻ ይመራሉ።
+                <p className="text-xs sm:text-sm text-[#4A3E31] leading-relaxed">
+                  {authPortalRole === 'super_admin'
+                    ? `የሰንበት ትምህርት ቤቱ 1 ዋና አስተዳዳሪ (${BOOTSTRAPPED_ADMIN_EMAIL}) መለያ፤ የClient አስተዳዳሪዎችን፣ ክፍላትን እና የ${MAX_ADMIN_DEVICES} መሣሪያ ገደብን ይቆጣጠራል።`
+                    : `የClient አስተዳዳሪ በትክክለኛ ስልክ ቁጥር (OTP) ተመዝግቦ በዋና አስተዳዳሪ ሲጸድቅ መግባት ይችላል፤ የሥርዓትና የClient አስተዳዳሪ ማጽደቂያ ክፍል ለዋና አስተዳዳሪ ብቻ የተወሰነ ነው።`}
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={onGoogleSignIn}
-                className="w-full px-5 py-3 text-sm font-semibold bg-[#0B53A6] text-white rounded-lg hover:bg-[#09458B] transition-colors shadow-sm cursor-pointer"
-              >
-                {t.admin.signInBtn}
-              </button>
+              {pendingClientNoticeAcc ? (
+                <div className="border border-[#C9973E] bg-[#FBF4E2] rounded-lg p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    {pendingClientNoticeAcc.status === 'pending' ? (
+                      <Clock className="w-5 h-5 text-[#8B1E1E] shrink-0 mt-0.5" />
+                    ) : (
+                      <ShieldAlert className="w-5 h-5 text-[#8B1E1E] shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-1 text-xs sm:text-sm">
+                      <p className="font-bold text-[#0B53A6]">
+                        {pendingClientNoticeAcc.status === 'pending'
+                          ? '❖ የClient አስተዳዳሪ ምዝገባዎ ማጽደቂያ በመጠበቅ ላይ ነው'
+                          : pendingClientNoticeAcc.status === 'rejected'
+                          ? '❖ የClient አስተዳዳሪ ጥያቄዎ ውድቅ ተደርጓል'
+                          : '❖ ይህ የClient አስተዳዳሪ መለያ በጊዜያዊነት ታግዷል'}
+                      </p>
+                      <p className="text-[#3D3329] leading-relaxed">
+                        <strong>{pendingClientNoticeAcc.fullName}</strong> (
+                        <span className="font-mono">{pendingClientNoticeAcc.phone}</span>) —{' '}
+                        {pendingClientNoticeAcc.status === 'pending'
+                          ? 'ዋናው አስተዳዳሪ (Super Admin) ጥያቄዎን ሲያጸድቅልዎ በስልክ ቁጥርዎ እና በGoogle መለያዎ መግባት ይችላሉ።'
+                          : pendingClientNoticeAcc.rejectionReason ||
+                            'እባክዎ ለተጨማሪ መረጃ ዋና አስተዳዳሪውን ያነጋግሩ።'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingClientNoticeAcc(null);
+                      setAuthMode('login');
+                    }}
+                    className="px-4 py-2 text-xs font-bold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] cursor-pointer"
+                  >
+                    ወደ Client Admin መግቢያ ተመለስ
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-[#F4EFE4] border border-[#DFCFAF] rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('login');
+                        setAuthFormError(null);
+                      }}
+                      className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        authMode === 'login'
+                          ? 'bg-[#0B53A6] text-white shadow-xs'
+                          : 'text-[#52473A] hover:text-[#1A1612]'
+                      }`}
+                    >
+                      በስልክ ቁጥር ግባ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('register');
+                        setAuthFormError(null);
+                      }}
+                      className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        authMode === 'register'
+                          ? 'bg-[#0B53A6] text-white shadow-xs'
+                          : 'text-[#52473A] hover:text-[#1A1612]'
+                      }`}
+                    >
+                      {authPortalRole === 'super_admin'
+                        ? 'የዋና አስተዳዳሪ ስልክ ምዝገባ'
+                        : 'አዲስ Client Admin ምዝገባ (OTP)'}
+                    </button>
+                  </div>
+
+                  {authFormError && (
+                    <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-lg text-xs px-3.5 py-2.5 leading-relaxed">
+                      {authFormError}
+                    </div>
+                  )}
+
+                  {authMode === 'login' ? (
+                    <form onSubmit={handlePhoneLoginSubmit} className="space-y-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                          የስልክ ቁጥር *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={loginPhone}
+                          onChange={(e) => setLoginPhone(e.target.value)}
+                          placeholder="0911223344"
+                          className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                          የይለፍ ቃል *
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showLoginPassword ? 'text' : 'password'}
+                            required
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            placeholder="የይለፍ ቃልዎን ያስገቡ"
+                            className="w-full px-3 py-2 pr-10 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowLoginPassword((prev) => !prev)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5C4E3D] hover:text-[#0B53A6] cursor-pointer"
+                            aria-label="Toggle password visibility"
+                          >
+                            {showLoginPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={authBusy}
+                        className={`w-full px-5 py-2.5 text-sm font-semibold text-white rounded-lg disabled:opacity-60 transition-colors shadow-xs inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
+                          authPortalRole === 'super_admin'
+                            ? 'bg-[#8B1E1E] hover:bg-[#731818]'
+                            : 'bg-[#0B53A6] hover:bg-[#09458B]'
+                        }`}
+                      >
+                        <Phone className="w-4 h-4" />
+                        <span>
+                          {authBusy
+                            ? 'በማረጋገጥ ላይ...'
+                            : authPortalRole === 'super_admin'
+                            ? 'እንደ ዋና አስተዳዳሪ ግባ'
+                            : 'እንደ Client አስተዳዳሪ ግባ'}
+                        </span>
+                      </button>
+                    </form>
+                  ) : authPortalRole === 'client_admin' && !clientVerifiedPhone ? (
+                    <PhoneOtpVerificationStep
+                      purpose="client_admin_register"
+                      initialPhone={regPhone}
+                      title="የClient አስተዳዳሪ ስልክ ቁጥር ማረጋገጫ (OTP)"
+                      subtitle="የClient አስተዳዳሪ ለመሆን መጀመሪያ ስልክ ቁጥርዎ ትክክለኛ መሆኑ በSMS OTP ኮድ ይረጋገጣል። ኮዱን ካስገቡ በኋላ ወደሚቀጥለው ቅጽ ይገባሉ።"
+                      onBeforeSendOtp={async (rawPhone) => {
+                        const exists = await checkAdminPhoneExists(rawPhone);
+                        if (exists.exists) {
+                          throw new Error(
+                            'ይህ ስልክ ቁጥር ቀድሞ በአስተዳዳሪነት ተመዝግቧል። እባክዎ «በስልክ ቁጥር ግባ» የሚለውን ይጠቀሙ።'
+                          );
+                        }
+                      }}
+                      onVerified={(res) => {
+                        setClientVerifiedPhone(res);
+                        setRegPhone(res.e164Phone);
+                        setAuthFormError(null);
+                      }}
+                      onSwitchToLogin={() => setAuthMode('login')}
+                    />
+                  ) : (
+                    <form onSubmit={handlePhoneRegisterSubmit} className="space-y-3">
+                      {authPortalRole === 'client_admin' && clientVerifiedPhone && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 text-xs">
+                          <span className="font-bold text-emerald-800 inline-flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                            <span>ደረጃ 2 ከ 2 — ስልክ ({clientVerifiedPhone.e164Phone}) በOTP ተረጋግጧል</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClientVerifiedPhone(null);
+                              setAuthFormError(null);
+                            }}
+                            className="text-[#0B53A6] font-bold hover:underline cursor-pointer"
+                          >
+                            ስልክ ቀይር
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                            ሙሉ ስም *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={regFullName}
+                            onChange={(e) => setRegFullName(e.target.value)}
+                            placeholder="ሙሉ ስም"
+                            className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                            የክርስትና ስም (አማራጭ)
+                          </label>
+                          <input
+                            type="text"
+                            value={regBaptismalName}
+                            onChange={(e) => setRegBaptismalName(e.target.value)}
+                            placeholder="ለምሳሌ፡ ገብረ ሚካኤል"
+                            className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                          />
+                        </div>
+                      </div>
+
+                      {authPortalRole === 'client_admin' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                              የተረጋገጠ ስልክ ቁጥር ✓
+                            </label>
+                            <input
+                              type="tel"
+                              readOnly
+                              value={clientVerifiedPhone?.e164Phone || regPhone}
+                              className="w-full px-3 py-2 text-sm font-mono bg-emerald-50/70 border border-emerald-300 rounded-lg text-[#1F1915] cursor-not-allowed"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                              የኃላፊነት ዘርፍ *
+                            </label>
+                            <select
+                              value={regAssignedScope}
+                              onChange={(e) =>
+                                setRegAssignedScope(e.target.value as 'all' | OfficialDepartment)
+                              }
+                              className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                            >
+                              <option value="all">ሁሉም የዕለት ተዕለት አገልግሎቶች (አጠቃላይ)</option>
+                              {SEVEN_DEPARTMENT_KEYS.map((d) => (
+                                <option key={d} value={d}>
+                                  {DEPT_WORKSPACE_CONFIGS[d].nameAm}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                            የስልክ ቁጥር *
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={regPhone}
+                            onChange={(e) => setRegPhone(e.target.value)}
+                            placeholder="0911223344"
+                            className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                          />
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                            የይለፍ ቃል (ቢያንስ 4) *
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showRegPassword ? 'text' : 'password'}
+                              required
+                              minLength={4}
+                              value={regPassword}
+                              onChange={(e) => setRegPassword(e.target.value)}
+                              placeholder="****"
+                              className="w-full px-3 py-2 pr-9 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowRegPassword((prev) => !prev)}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5C4E3D] hover:text-[#0B53A6] cursor-pointer"
+                              aria-label="Toggle register password visibility"
+                            >
+                              {showRegPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
+                            የይለፍ ቃል አረጋግጥ *
+                          </label>
+                          <input
+                            type={showRegPassword ? 'text' : 'password'}
+                            required
+                            minLength={4}
+                            value={regConfirmPassword}
+                            onChange={(e) => setRegConfirmPassword(e.target.value)}
+                            placeholder="****"
+                            className="w-full px-3 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg text-[#1F1915]"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-[#5C4E3D] bg-[#FBF4E2] border border-[#DFCFAF] rounded-md px-3 py-2 leading-relaxed">
+                        {authPortalRole === 'super_admin'
+                          ? `ምዝገባውን ለማረጋገጥ የዋና አስተዳዳሪው የGoogle መለያ (${BOOTSTRAPPED_ADMIN_EMAIL}) አንድ ጊዜ ብቻ ይረጋገጣል።`
+                          : 'ምዝገባዎን ሲልኩ የራስዎን የGoogle መለያ ያያይዛሉ፤ ከዚያም ዋናው አስተዳዳሪ (Super Admin) ሲያጸድቅልዎ በClient Admin ይገባሉ።'}
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={authBusy}
+                        className="w-full px-5 py-2.5 text-sm font-semibold bg-[#8B1E1E] text-white rounded-lg hover:bg-[#731818] disabled:opacity-60 transition-colors shadow-xs inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>
+                          {authBusy
+                            ? 'በመመዝገብ ላይ...'
+                            : authPortalRole === 'client_admin'
+                            ? 'Google መለያ አያይዝና Client Admin ምዝገባ ላክ'
+                            : 'ዋና አስተዳዳሪ ስልክ መዝግብ'}
+                        </span>
+                      </button>
+                    </form>
+                  )}
+
+                  <div className="relative py-1">
+                    <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                      <div className="w-full border-t border-[#DFCFAF]" />
+                    </div>
+                    <div className="relative flex justify-center text-[11px]">
+                      <span className="bg-white px-2.5 text-[#706252]">ወይም በቀጥታ በGoogle መለያ</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={async () => {
+                      setAuthFormError(null);
+                      setAuthBusy(true);
+                      try {
+                        await onGoogleSignIn();
+                      } catch (err) {
+                        setAuthFormError(err instanceof Error ? err.message : 'በGoogle መግባት አልተቻለም።');
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="w-full px-5 py-2.5 text-sm font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#1F1915] rounded-lg hover:bg-[#F3E7C9] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {authPortalRole === 'super_admin'
+                      ? `${t.admin.signInBtn} (Super Admin)`
+                      : 'በተፈቀደለት Google መለያ ግባ (Client Admin)'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </BranaBookFrame>
@@ -606,8 +1144,126 @@ export function AdminDashboard({
     );
   }
 
+  if (adminDeviceStatus === 'checking') {
+    return (
+      <div className="min-h-screen brana-desk flex items-center justify-center p-4 sm:p-8">
+        <BranaBookFrame className="max-w-md w-full" spineClassName="w-4 sm:w-5" tickCount={3}>
+          <div className="flex-1 brana-page p-6 sm:p-8">
+            <div className="border border-[#DFCFAF] rounded-lg p-6 text-center bg-white space-y-2">
+              <p className="text-xs font-bold text-[#8B1E1E]">የመሣሪያ ፍቃድ ማረጋገጫ</p>
+              <p className="text-sm text-[#4A3E31]">
+                የ2 መሣሪያ ገደብ በመፈተሽ ላይ ነው...
+              </p>
+            </div>
+          </div>
+        </BranaBookFrame>
+      </div>
+    );
+  }
+
+  if (adminDeviceStatus === 'blocked') {
+    const activeDevices = adminDeviceLock?.authorizedDevices ?? [];
+    const thisDeviceLabel = getDeviceLabel();
+
+    return (
+      <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-4 sm:p-8">
+        <BranaBookFrame className="max-w-lg w-full" spineClassName="w-4 sm:w-6" tickCount={4}>
+          <div className="flex-1 brana-page p-5 sm:p-8">
+            <div className="border border-[#8B1E1E]/40 rounded-lg p-6 sm:p-7 bg-white space-y-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2 border-b border-[#DFCFAF] pb-3">
+                <span className="text-xs font-bold text-[#8B1E1E] inline-flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>የ2 መሣሪያ ገደብ (2-Device Limit)</span>
+                </span>
+                <span className="text-xs font-semibold text-[#5C4E3D]">{t.brandShort}</span>
+              </div>
+
+              <div className="space-y-2">
+                <h1 className="text-xl sm:text-2xl font-bold text-[#8B1E1E] font-editorial">
+                  ከ{MAX_ADMIN_DEVICES} መሣሪያ በላይ መክፈት አይቻልም
+                </h1>
+                <p className="text-sm text-[#4A3E31] leading-relaxed">
+                  የአስተዳዳሪ መለያዎ አስቀድሞ በ{MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተከፍቶ እየሠራ ነው። በዚህ 3ኛ
+                  መሣሪያ (<strong>{thisDeviceLabel}</strong>) ለመክፈት ከሚከተሉት መሣሪያዎች በአንዱ «ውጣ» ይበሉ
+                  ወይም ከአስተዳዳሪ ገጽ መሣሪያውን ያስወግዱ።
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-[#0B53A6]">
+                  በአሁኑ ጊዜ የተመዘገቡ መሣሪያዎች ({activeDevices.length}/{MAX_ADMIN_DEVICES})
+                </p>
+                {activeDevices.length === 0 ? (
+                  <p className="text-xs text-[#5C4E3D] bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg p-3">
+                    የመሣሪያ መረጃ አልተገኘም፤ እንደገና ይሞክሩ።
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#DFCFAF] border border-[#DFCFAF] rounded-lg bg-[#FFFDF7]">
+                    {activeDevices.map((dev, idx) => (
+                      <div
+                        key={dev.deviceId}
+                        className="p-3 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Laptop className="w-4 h-4 text-[#0B53A6] shrink-0" />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#1F1915] truncate">
+                              መሣሪያ #{idx + 1} · {dev.label}
+                            </p>
+                            <p className="text-[11px] font-mono text-[#5C4E3D] truncate">
+                              መጨረሻ የታየበት፡ {dev.lastSeenAt.slice(0, 16).replace('T', ' ')}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-bold text-emerald-800 shrink-0 whitespace-nowrap">
+                          ንቁ
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {onRecheckAdminDeviceSlot && (
+                  <button
+                    type="button"
+                    onClick={onRecheckAdminDeviceSlot}
+                    className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#0B53A6] text-white rounded-lg hover:bg-[#09458B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>እንደገና ሞክር</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="px-4 py-2 text-xs sm:text-sm font-medium bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded-lg hover:bg-red-100/60 cursor-pointer whitespace-nowrap"
+                >
+                  ውጣ
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToSite}
+                  className="px-4 py-2 text-xs sm:text-sm font-medium bg-white border border-[#D4C29E] rounded-lg text-[#1F1915] hover:bg-[#F6F1E6] cursor-pointer whitespace-nowrap"
+                >
+                  {t.admin.backToSite}
+                </button>
+              </div>
+            </div>
+          </div>
+        </BranaBookFrame>
+      </div>
+    );
+  }
+
   const isBootstrapped =
     (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  const isSuperAdmin = adminRole === 'super_admin' || (adminRole === null && isBootstrapped);
+  const activeDevices = adminDeviceLock?.authorizedDevices ?? [];
+  const pendingClientAdminsCount = adminAccounts.filter(
+    (a) => a.role === 'client_admin' && a.status === 'pending'
+  ).length;
 
   const totalStudentsCount = studentRegistryStats.total + registrations.length;
   const totalAttendanceCount = serverScaleCounts?.attendanceTotal ?? attendanceRecords.length;
@@ -679,12 +1335,28 @@ export function AdminDashboard({
       count: pendingQaCount + activeNotifsCount + newContactCount,
       group: 'content',
     },
+    ...(isSuperAdmin
+      ? [
+          {
+            id: 'admins' as const,
+            label: 'Client Admin እና መሣሪያዎች',
+            icon: <Shield className="w-4 h-4" />,
+            count: pendingClientAdminsCount > 0 ? pendingClientAdminsCount : activeDevices.length,
+            group: 'system' as const,
+          },
+        ]
+      : []),
   ];
 
-  const navGroups: NavGroupKey[] = ['main', 'academics', 'finance', 'content'];
-  const activeNavItem = navItems.find((item) => item.id === activeTab);
+  const navGroups: NavGroupKey[] = isSuperAdmin
+    ? ['main', 'academics', 'finance', 'content', 'system']
+    : ['main', 'academics', 'finance', 'content'];
+  const effectiveActiveTab: AdminTab =
+    activeTab === 'admins' && !isSuperAdmin ? 'overview' : activeTab;
+  const activeNavItem = navItems.find((item) => item.id === effectiveActiveTab);
 
   const selectTab = (tab: AdminTab) => {
+    if (tab === 'admins' && !isSuperAdmin) return;
     clearFeedback();
     setActiveTab(tab);
   };
@@ -700,7 +1372,7 @@ export function AdminDashboard({
       >
         {/* Streamlined Pro Left Sidebar */}
         <aside className="w-full lg:w-64 shrink-0 bg-[#FAF7F0] border-b lg:border-b-0 lg:border-r border-[#DFCFAF] flex flex-col">
-          <div className="px-4 h-16 bg-[#143A6B] text-white flex items-center gap-3 border-b border-[#0E2B52] shrink-0">
+          <div className="px-4 py-3 bg-[#143A6B] text-white flex items-center gap-3 border-b border-[#0E2B52] shrink-0">
             <span className="w-9 h-9 rounded-lg bg-[#FAF7F0] border border-[#C9973E]/80 flex items-center justify-center shrink-0">
               <EthiopianCrossMark className="w-5 h-5" />
             </span>
@@ -708,8 +1380,8 @@ export function AdminDashboard({
               <p className="text-sm font-bold font-editorial truncate leading-tight">
                 {t.brandShort}
               </p>
-              <p className="text-[11px] text-amber-200/90 truncate mt-0.5">
-                {t.admin.title}
+              <p className="text-[11px] font-bold text-amber-200 truncate mt-0.5">
+                {isSuperAdmin ? 'SUPER ADMIN · ዋና አስተዳዳሪ' : 'CLIENT ADMIN · Client አስተዳዳሪ'}
               </p>
             </div>
           </div>
@@ -768,7 +1440,14 @@ export function AdminDashboard({
           </nav>
 
           <div className="mt-auto p-3.5 border-t border-[#DFCFAF] hidden lg:block space-y-2.5 bg-[#F4EFE4]/70 shrink-0">
-            <div className="text-xs text-[#52473A] truncate px-1">{user.email}</div>
+            <div className="px-1 space-y-0.5">
+              <p className="text-[11px] font-bold text-[#8B1E1E] truncate">
+                {isSuperAdmin
+                  ? 'ዋና አስተዳዳሪ (Super Admin)'
+                  : clientAdminProfile?.fullName || 'Client አስተዳዳሪ'}
+              </p>
+              <div className="text-xs text-[#52473A] truncate">{user.email}</div>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -799,15 +1478,35 @@ export function AdminDashboard({
                 onClick={() => selectTab('overview')}
                 className="text-[#706252] hover:text-[#143A6B] font-medium cursor-pointer"
               >
-                {t.admin.title}
+                {isSuperAdmin ? 'Super Admin' : 'Client Admin'}
               </button>
               <span className="text-[#B8A27A]">/</span>
               <span className="font-bold text-[#143A6B] truncate">
-                {activeNavItem?.label ?? (activeTab === 'admins' ? 'ክፍላት እና ፍቃድ' : '')}
+                {activeNavItem?.label ?? ''}
               </span>
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
+              {isSuperAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => selectTab('admins')}
+                  title="የዋና አስተዳዳሪ ስልክ፣ Client Admin እና የ2 መሣሪያ ገደብ"
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg text-[#143A6B] hover:bg-[#F3E7C9] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Laptop className="w-3.5 h-3.5 text-[#8B1E1E]" />
+                  <span>
+                    SUPER ADMIN · መሣሪያ፡ {activeDevices.length}/{MAX_ADMIN_DEVICES}
+                  </span>
+                </button>
+              ) : (
+                <span className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>
+                    CLIENT ADMIN · መሣሪያ፡ {activeDevices.length}/{MAX_ADMIN_DEVICES}
+                  </span>
+                </span>
+              )}
               <button
                 type="button"
                 onClick={onBackToSite}
@@ -2039,8 +2738,8 @@ export function AdminDashboard({
                 </div>
               )}
 
-              {/* 8. SYSTEM: SUPER ADMIN & 7-DEPARTMENT ISOLATION */}
-              {activeTab === 'admins' && (
+              {/* 8. SYSTEM: SUPER ADMIN ONLY — CLIENT ADMIN APPROVALS & 7-DEPARTMENT ISOLATION */}
+              {effectiveActiveTab === 'admins' && isSuperAdmin && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                   <AdminDepartmentsAccessSection
                     lang={lang}
@@ -2049,6 +2748,10 @@ export function AdminDashboard({
                     departmentMembers={departmentMembers}
                     departmentLocks={departmentLocks}
                     deptAccessRequests={deptAccessRequests}
+                    adminDeviceLock={adminDeviceLock}
+                    adminAccounts={adminAccounts}
+                    onRegisterAdminPhone={onAdminPhoneRegister}
+                    onRemoveAdminDevice={onRemoveAdminDevice}
                     onOpenDeptPortal={onOpenDeptPortal}
                     onNotice={(msg) => {
                       setActionError(null);

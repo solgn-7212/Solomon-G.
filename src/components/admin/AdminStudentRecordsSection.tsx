@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CreditCard,
   Download,
   FileText,
@@ -32,6 +33,7 @@ import {
   adminUpdateStudentAccount,
   deleteRegistration,
   deleteStudentAccount,
+  fetchAllStudentAccountsForActivity,
   fetchStudentAccountsPage,
   StudentRegistryStats,
 } from '../../services/firestoreService';
@@ -55,10 +57,47 @@ import { WalkInStudentModal } from './WalkInStudentModal';
 
 export type StudentRecordsSubTab =
   | 'directory'
+  | 'activity'
   | 'delegates'
   | 'promotion'
   | 'archive'
   | 'id_cards';
+
+function formatActivityDateTime(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return 'ገና አልገቡም';
+  try {
+    return new Intl.DateTimeFormat('am-ET', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString();
+  }
+}
+
+function formatActivityRelative(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 180) return 'አሁን ንቁ';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `ከ${diffMin} ደቂቃ በፊት`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `ከ${diffHr} ሰዓት በፊት`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `ከ${diffDay} ቀን በፊት`;
+}
+
+function formatHoursMinutes(totalSeconds?: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds || 0));
+  if (sec === 0) return '0 ሰዓት 0 ደቂቃ';
+  if (sec < 60) return `0 ሰዓት 0 ደቂቃ (${sec} ሰከንድ)`;
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  return `${hours} ሰዓት ${mins} ደቂቃ`;
+}
 
 interface AdminStudentRecordsSectionProps {
   lang: Language;
@@ -155,6 +194,19 @@ export function AdminStudentRecordsSection({
   const [loadingArchive, setLoadingArchive] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
+  // Student Website Activity & Time-Spent states
+  const [activityAccounts, setActivityAccounts] = useState<StudentAccount[]>([]);
+  const [loadingActivity, setLoadingActivity] = useState(false);
+  const [activityReloadTick, setActivityReloadTick] = useState(0);
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityClassFilter, setActivityClassFilter] = useState<'all' | ClassLevelKey>('all');
+  const [activityPresenceFilter, setActivityPresenceFilter] = useState<
+    'all' | 'logged_in' | 'never'
+  >('all');
+  const [activitySort, setActivitySort] = useState<
+    'last_active' | 'most_time' | 'first_login' | 'name'
+  >('last_active');
+
   useEffect(() => {
     if (externalOpenWalkInTick > 0) {
       setWalkInOpen(true);
@@ -193,6 +245,168 @@ export function AdminStudentRecordsSection({
       cancelled = true;
     };
   }, [isAuthorized, subTab, accountsReloadTick, studentAccounts]);
+
+  useEffect(() => {
+    if (!isAuthorized || subTab !== 'activity') return;
+    let cancelled = false;
+    setLoadingActivity(true);
+    fetchAllStudentAccountsForActivity(500)
+      .then((items) => {
+        if (!cancelled) setActivityAccounts(items);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setActivityAccounts(studentAccounts);
+          onError(formatFirestoreUserError(err, 'የተማሪዎችን የቆይታ ሪፖርት ማምጣት አልተቻለም።'));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingActivity(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorized, subTab, activityReloadTick]);
+
+  const mergedActivityAccounts = useMemo(() => {
+    const map = new Map<string, StudentAccount>();
+    for (const acc of activityAccounts) {
+      map.set(acc.id, acc);
+    }
+    for (const liveAcc of studentAccounts) {
+      map.set(liveAcc.id, liveAcc);
+    }
+    return Array.from(map.values()).filter((acc) => acc.status !== 'rejected' && acc.status !== 'archived');
+  }, [activityAccounts, studentAccounts]);
+
+  const activityStats = useMemo(() => {
+    const nowMs = Date.now();
+    let loggedInCount = 0;
+    let activeTodayCount = 0;
+    let onlineNowCount = 0;
+    let totalSeconds = 0;
+    for (const acc of mergedActivityAccounts) {
+      const lastSeen = acc.lastActiveAtMs || acc.lastLoginAtMs || 0;
+      const firstSeen = acc.firstLoginAtMs || acc.lastLoginAtMs || 0;
+      if (firstSeen > 0 || lastSeen > 0 || (acc.totalActiveSeconds || 0) > 0) {
+        loggedInCount += 1;
+      }
+      if (lastSeen > 0 && nowMs - lastSeen <= 24 * 3600 * 1000) {
+        activeTodayCount += 1;
+      }
+      if (lastSeen > 0 && nowMs - lastSeen <= 3 * 60 * 1000) {
+        onlineNowCount += 1;
+      }
+      totalSeconds += acc.totalActiveSeconds || 0;
+    }
+    return {
+      totalCount: mergedActivityAccounts.length,
+      loggedInCount,
+      neverCount: Math.max(0, mergedActivityAccounts.length - loggedInCount),
+      activeTodayCount,
+      onlineNowCount,
+      totalSeconds,
+    };
+  }, [mergedActivityAccounts]);
+
+  const filteredActivityAccounts = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    const list = mergedActivityAccounts.filter((acc) => {
+      if (activityClassFilter !== 'all' && normalizeClassLevel(acc.ageGroup) !== activityClassFilter) {
+        return false;
+      }
+      const hasLogged = Boolean(
+        acc.firstLoginAtMs || acc.lastLoginAtMs || acc.lastActiveAtMs || (acc.totalActiveSeconds || 0) > 0
+      );
+      if (activityPresenceFilter === 'logged_in' && !hasLogged) return false;
+      if (activityPresenceFilter === 'never' && hasLogged) return false;
+      if (!q) return true;
+      return (
+        acc.fullName.toLowerCase().includes(q) ||
+        acc.phone.toLowerCase().includes(q) ||
+        acc.phoneKey.includes(q) ||
+        acc.baptismalName.toLowerCase().includes(q)
+      );
+    });
+
+    list.sort((a, b) => {
+      const aLast = a.lastActiveAtMs || a.lastLoginAtMs || 0;
+      const bLast = b.lastActiveAtMs || b.lastLoginAtMs || 0;
+      const aTime = a.totalActiveSeconds || 0;
+      const bTime = b.totalActiveSeconds || 0;
+      const aFirst = a.firstLoginAtMs || a.lastLoginAtMs || 0;
+      const bFirst = b.firstLoginAtMs || b.lastLoginAtMs || 0;
+
+      if (activitySort === 'most_time') {
+        if (bTime !== aTime) return bTime - aTime;
+        return bLast - aLast;
+      }
+      if (activitySort === 'first_login') {
+        if (bFirst !== aFirst) return bFirst - aFirst;
+        return a.fullName.localeCompare(b.fullName, 'am');
+      }
+      if (activitySort === 'name') {
+        return a.fullName.localeCompare(b.fullName, 'am');
+      }
+      // default 'last_active'
+      if (bLast !== aLast) return bLast - aLast;
+      if (bTime !== aTime) return bTime - aTime;
+      return a.fullName.localeCompare(b.fullName, 'am');
+    });
+
+    return list;
+  }, [
+    mergedActivityAccounts,
+    activitySearch,
+    activityClassFilter,
+    activityPresenceFilter,
+    activitySort,
+  ]);
+
+  const handleExportActivityCsv = () => {
+    const csvCell = (val: string | number | undefined | null) => {
+      const str = val === undefined || val === null ? '' : String(val);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'ተ.ቁ',
+      'የተማሪው ሙሉ ስም',
+      'ስልክ ቁጥር',
+      'ክፍል',
+      'መጀመሪያ የገቡበት ሰዓት',
+      'ለመጨረሻ ጊዜ የገቡበት / የታዩበት',
+      'ያሳለፉት ሰዓት እና ደቂቃ',
+      'ጠቅላላ ደቂቃ',
+      'የገቡበት ብዛት',
+    ];
+    const rows = filteredActivityAccounts.map((acc, idx) => {
+      const firstMs = acc.firstLoginAtMs || acc.lastLoginAtMs;
+      const lastMs = acc.lastActiveAtMs || acc.lastLoginAtMs;
+      const totalSec = acc.totalActiveSeconds || 0;
+      return [
+        csvCell(idx + 1),
+        csvCell(acc.fullName),
+        csvCell(acc.phone),
+        csvCell(CLASS_LEVEL_LABELS[normalizeClassLevel(acc.ageGroup)]),
+        csvCell(formatActivityDateTime(firstMs)),
+        csvCell(formatActivityDateTime(lastMs)),
+        csvCell(formatHoursMinutes(totalSec)),
+        csvCell(Math.floor(totalSec / 60)),
+        csvCell(acc.loginCount || (firstMs ? 1 : 0)),
+      ].join(',');
+    });
+    const csvContent = `\uFEFF${headers.map(csvCell).join(',')}\n${rows.join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `DTKM_Student_Activity_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotice(`የ${filteredActivityAccounts.length} ተማሪዎች የቆይታ ሪፖርት በCSV ወርዷል።`);
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -432,6 +646,9 @@ export function AdminStudentRecordsSection({
         'የአደጋ ጊዜ ተጠሪ',
         'የተጠሪ ስልክ',
         'ማስታወሻ',
+        'መጀመሪያ የገቡበት',
+        'ለመጨረሻ የታዩበት',
+        'ያሳለፉት ሰዓት እና ደቂቃ',
       ];
 
       const rows = res.items.map((acc) => {
@@ -465,6 +682,9 @@ export function AdminStudentRecordsSection({
           csvCell(p?.emergencyName || ''),
           csvCell(p?.emergencyPhone || ''),
           csvCell(acc.notes || ''),
+          csvCell(formatActivityDateTime(acc.firstLoginAtMs || acc.lastLoginAtMs)),
+          csvCell(formatActivityDateTime(acc.lastActiveAtMs || acc.lastLoginAtMs)),
+          csvCell(formatHoursMinutes(acc.totalActiveSeconds)),
         ].join(',');
       });
 
@@ -510,6 +730,21 @@ export function AdminStudentRecordsSection({
           >
             <Users className="w-4 h-4" />
             <span>የአባላት መዝገብ</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'activity'}
+            onClick={() => onSubTabChange('activity')}
+            className={`px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'activity'
+                ? 'bg-[#0B53A6] text-white shadow-xs'
+                : 'text-[#52473A] hover:text-[#1A1612]'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            <span>የቆይታ ሪፖርት</span>
           </button>
 
           <button
@@ -1654,6 +1889,256 @@ export function AdminStudentRecordsSection({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Sub-view 1E: Student Website Login & Time-Spent Activity Report */}
+      {subTab === 'activity' && (
+        <div className="space-y-4">
+          {/* Summary KPIs */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 bg-[#FBF4E2] border border-[#DFCFAF] rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-[#DFCFAF] overflow-hidden">
+            <div className="px-4 py-3">
+              <p className="text-[11px] font-medium text-[#706252]">ወደ ድረ-ገጹ የገቡ ተማሪዎች</p>
+              <p className="text-xl font-bold font-mono text-[#0B53A6] tabular-nums mt-0.5">
+                {activityStats.loggedInCount}
+                <span className="text-xs font-normal text-[#706252] ml-1.5">
+                  / {activityStats.totalCount}
+                </span>
+              </p>
+            </div>
+            <div className="px-4 py-3">
+              <p className="text-[11px] font-medium text-[#706252]">በ24 ሰዓት ውስጥ የገቡ</p>
+              <p className="text-xl font-bold font-mono text-emerald-700 tabular-nums mt-0.5">
+                {activityStats.activeTodayCount}
+                {activityStats.onlineNowCount > 0 && (
+                  <span className="text-xs font-semibold text-emerald-600 ml-2">
+                    ({activityStats.onlineNowCount} አሁን ንቁ)
+                  </span>
+                )}
+              </p>
+            </div>
+            <div className="px-4 py-3">
+              <p className="text-[11px] font-medium text-[#706252]">ጠቅላላ የቆይታ ጊዜ</p>
+              <p className="text-base sm:text-lg font-bold text-[#1A1612] tabular-nums mt-0.5">
+                {formatHoursMinutes(activityStats.totalSeconds)}
+              </p>
+            </div>
+            <div className="px-4 py-3">
+              <p className="text-[11px] font-medium text-[#706252]">ገና ያልገቡ ተማሪዎች</p>
+              <p className="text-xl font-bold font-mono text-[#8B1E1E] tabular-nums mt-0.5">
+                {activityStats.neverCount}
+              </p>
+            </div>
+          </div>
+
+          {/* Filter & Sort Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[#FBF4E2] border border-[#DFCFAF] rounded-xl p-3">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="w-4 h-4 text-[#706252] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={activitySearch}
+                onChange={(e) => setActivitySearch(e.target.value)}
+                placeholder="በተማሪ ስም ወይም ስልክ (09...) ይፈልጉ..."
+                className="w-full h-9 pl-9 pr-3 text-xs sm:text-sm bg-[#FFFDF7] border border-[#DFCFAF] text-[#1A1612] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Class Filter"
+                value={activityClassFilter}
+                onChange={(e) =>
+                  setActivityClassFilter(e.target.value as 'all' | ClassLevelKey)
+                }
+                className="h-9 px-2.5 text-xs bg-[#FFFDF7] border border-[#DFCFAF] text-[#1A1612] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+              >
+                <option value="all">ሁሉም ክፍሎች</option>
+                <option value="kedamay">{CLASS_LEVEL_LABELS.kedamay}</option>
+                <option value="kaelay">{CLASS_LEVEL_LABELS.kaelay}</option>
+                <option value="salsay">{CLASS_LEVEL_LABELS.salsay}</option>
+                <option value="rabay">{CLASS_LEVEL_LABELS.rabay}</option>
+              </select>
+
+              <select
+                aria-label="Activity Presence Filter"
+                value={activityPresenceFilter}
+                onChange={(e) =>
+                  setActivityPresenceFilter(
+                    e.target.value as 'all' | 'logged_in' | 'never'
+                  )
+                }
+                className="h-9 px-2.5 text-xs bg-[#FFFDF7] border border-[#DFCFAF] text-[#1A1612] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+              >
+                <option value="all">ሁሉም ተማሪዎች</option>
+                <option value="logged_in">የገቡ ብቻ</option>
+                <option value="never">ገና ያልገቡ</option>
+              </select>
+
+              <select
+                aria-label="Sort Activity"
+                value={activitySort}
+                onChange={(e) =>
+                  setActivitySort(
+                    e.target.value as 'last_active' | 'most_time' | 'first_login' | 'name'
+                  )
+                }
+                className="h-9 px-2.5 text-xs bg-[#FFFDF7] border border-[#DFCFAF] text-[#1A1612] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+              >
+                <option value="last_active">ቅደም ተከተል፡ ለመጨረሻ የታዩ</option>
+                <option value="most_time">ቅደም ተከተል፡ ብዙ ሰዓት የቆዩ</option>
+                <option value="first_login">ቅደም ተከተል፡ መጀመሪያ የገቡ</option>
+                <option value="name">ቅደም ተከተል፡ በስም (ሀ-ፐ)</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setActivityReloadTick((tck) => tck + 1)}
+                disabled={loadingActivity}
+                title="ሪፖርቱን አድስ"
+                className="h-9 w-9 inline-flex items-center justify-center bg-[#FFFDF7] border border-[#DFCFAF] text-[#0B53A6] hover:bg-[#EDE6D6] rounded-lg cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingActivity ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportActivityCsv}
+                disabled={filteredActivityAccounts.length === 0}
+                className="h-9 px-3 text-xs font-semibold bg-[#FFFDF7] border border-[#DFCFAF] text-[#1A1612] hover:bg-[#EDE6D6] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 transition-colors"
+              >
+                <Download className="w-4 h-4 text-[#0B53A6]" />
+                <span>የቆይታ CSV አውርድ</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="text-xs text-[#5C4E3D]">
+            ማሳሰቢያ፡ የተማሪዎች መግቢያ ሰዓት እና በድረ-ገጹ ላይ ያሳለፉት ሰዓት/ደቂቃ ተማሪው በስልክ ቁጥሩ ከገባበት ጊዜ ጀምሮ በራስ-ሰር ይመዘገባል።
+          </p>
+
+          {/* Activity Report Table */}
+          <div className="bg-white border border-[#DFCFAF] rounded-xl overflow-hidden">
+            {loadingActivity && filteredActivityAccounts.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#5C4E3D]">
+                የተማሪዎች የቆይታ ሪፖርት በመጫን ላይ...
+              </div>
+            ) : filteredActivityAccounts.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#5C4E3D]">
+                በተመረጠው ማጣሪያ የተገኘ ተማሪ የለም።
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-[#FAF7F0] text-[11px] uppercase tracking-wide text-[#706252] border-b border-[#DFCFAF]">
+                    <tr>
+                      <th className="py-2.5 px-3 w-10">#</th>
+                      <th className="py-2.5 px-3">የተማሪው ስም</th>
+                      <th className="py-2.5 px-3">ስልክ ቁጥር</th>
+                      <th className="py-2.5 px-3">መጀመሪያ የገቡበት ሰዓት</th>
+                      <th className="py-2.5 px-3">ለመጨረሻ ጊዜ የገቡበት / የታዩበት</th>
+                      <th className="py-2.5 px-3 text-right">ያሳለፉት ሰዓት እና ደቂቃ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EDE6D6]">
+                    {filteredActivityAccounts.map((acc, idx) => {
+                      const firstMs = acc.firstLoginAtMs || acc.lastLoginAtMs;
+                      const lastMs = acc.lastActiveAtMs || acc.lastLoginAtMs;
+                      const isOnlineNow =
+                        Boolean(lastMs) && Date.now() - (lastMs || 0) <= 3 * 60 * 1000;
+                      const totalSec = acc.totalActiveSeconds || 0;
+                      const visits = acc.loginCount || (firstMs ? 1 : 0);
+                      return (
+                        <tr key={acc.id} className="hover:bg-[#FAF7F0]/70 transition-colors">
+                          <td className="py-2.5 px-3 font-mono text-xs text-[#706252] tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2 min-w-[180px]">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  isOnlineNow
+                                    ? 'bg-emerald-500 ring-2 ring-emerald-200'
+                                    : lastMs
+                                    ? 'bg-[#C9973E]'
+                                    : 'bg-[#D4C29E]'
+                                }`}
+                                title={
+                                  isOnlineNow
+                                    ? 'አሁን ድረ-ገጹ ላይ ናቸው'
+                                    : lastMs
+                                    ? 'ገብተው ያውቃሉ'
+                                    : 'ገና አልገቡም'
+                                }
+                              />
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenDossier(acc, false)}
+                                  className="font-semibold text-[#1F1915] hover:text-[#0B53A6] text-left cursor-pointer leading-snug"
+                                >
+                                  {acc.fullName}
+                                </button>
+                                <p className="text-[11px] text-[#706252]">
+                                  {CLASS_LEVEL_LABELS[normalizeClassLevel(acc.ageGroup)]}
+                                  {acc.baptismalName ? ` · ${acc.baptismalName}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-xs sm:text-sm font-semibold text-[#0B53A6] whitespace-nowrap tabular-nums">
+                            {acc.phone}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap text-xs text-[#3D3329] tabular-nums">
+                            {firstMs ? (
+                              <span>{formatActivityDateTime(firstMs)}</span>
+                            ) : (
+                              <span className="text-[#8B7A63]">ገና አልገቡም</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap text-xs tabular-nums">
+                            {lastMs ? (
+                              <div>
+                                <p className="font-medium text-[#1F1915]">
+                                  {formatActivityDateTime(lastMs)}
+                                </p>
+                                <p className="text-[11px] text-[#706252]">
+                                  <span
+                                    className={
+                                      isOnlineNow ? 'text-emerald-700 font-semibold' : ''
+                                    }
+                                  >
+                                    {formatActivityRelative(lastMs)}
+                                  </span>
+                                  {visits > 0 ? ` · ${visits} ጊዜ ገብተዋል` : ''}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-[#8B7A63]">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border ${
+                                totalSec >= 60
+                                  ? 'bg-[#FBF4E2] text-[#8B1E1E] border-[#DFCFAF]'
+                                  : totalSec > 0
+                                  ? 'bg-[#FAF7F0] text-[#3D3329] border-[#E8DFC8]'
+                                  : 'bg-[#FAF7F0] text-[#8B7A63] border-[#EDE6D6]'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>{formatHoursMinutes(totalSec)}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

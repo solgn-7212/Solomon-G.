@@ -17,6 +17,7 @@ import {
   GraduationCap,
   Lock,
   Menu,
+  MessagesSquare,
   Music,
   Search,
   UserCheck,
@@ -68,7 +69,9 @@ import {
   StudentAlertType,
   StudentAnnualResult,
   StudentCertificate,
+  StudentChatRoom,
   StudentDelegate,
+  StudentDirectoryEntry,
   StudentNotification,
   StudentPaymentSubmission,
   StudentSession,
@@ -77,7 +80,7 @@ import {
 } from '../types';
 import { markStudentAlertRead } from '../services/firestoreService';
 import { downloadTeachingPdf } from '../utils/pdfGenerator';
-import { StudentExamPortal } from './StudentExamPortal';
+import { StudentExamPortal, StudentTab } from './StudentExamPortal';
 import { StudentAuthGate } from './StudentAuthGate';
 import { SpiritualCalendarSection } from './SpiritualCalendarSection';
 import { ClassTimetableSection } from './ClassTimetableSection';
@@ -157,6 +160,12 @@ interface PublicSiteProps {
   studentPaymentSubmissions?: StudentPaymentSubmission[];
   studentMyQuestions?: SpiritualQuestion[];
   publicFaqQuestions?: SpiritualQuestion[];
+  studentDirectory?: StudentDirectoryEntry[];
+  chatGroupRooms?: StudentChatRoom[];
+  chatDirectRooms?: StudentChatRoom[];
+  chatReadMap?: Record<string, number>;
+  unreadChatCount?: number;
+  onMarkChatRoomRead?: (roomId: string, atMs?: number) => void;
   dataLoading: boolean;
   pendingStudentAccount?: StudentAccount | null;
   onPendingStudentAccount?: (acc: StudentAccount) => void;
@@ -196,6 +205,12 @@ export function PublicSite(props: PublicSiteProps) {
     studentPaymentSubmissions = [],
     studentMyQuestions = [],
     publicFaqQuestions = [],
+    studentDirectory = [],
+    chatGroupRooms = [],
+    chatDirectRooms = [],
+    chatReadMap = {},
+    unreadChatCount = 0,
+    onMarkChatRoomRead,
     dataLoading,
     pendingStudentAccount = null,
     onPendingStudentAccount,
@@ -232,6 +247,7 @@ export function PublicSite(props: PublicSiteProps) {
   const [selectedSubjectKey, setSelectedSubjectKey] = useState<'all' | AnnualSubjectKey>('all');
   const [activeTeachingId, setActiveTeachingId] = useState<string | null>(null);
   const [pendingExamId, setPendingExamId] = useState<string | null>(null);
+  const [initialPortalTab, setInitialPortalTab] = useState<StudentTab | null>(null);
   const teachingScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Mezmur filters & inline reader
@@ -757,6 +773,11 @@ export function PublicSite(props: PublicSiteProps) {
     onNavigate(page);
   };
 
+  const openStudentChat = () => {
+    setInitialPortalTab('student_chat');
+    go('exams');
+  };
+
   // Unified Bound Brana Manuscript Book Frame for ALL open student views
   const renderBranaBookShell = (
     chapterLabel: string,
@@ -860,6 +881,20 @@ export function PublicSite(props: PublicSiteProps) {
                 </nav>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="የተማሪዎች ውይይት"
+                    onClick={openStudentChat}
+                    className="relative px-3 py-1.5 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <MessagesSquare className="w-4 h-4" />
+                    <span>ውይይት</span>
+                    {unreadChatCount > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums bg-emerald-400 text-[#1F1915] rounded-full leading-none">
+                        {unreadChatCount}
+                      </span>
+                    )}
+                  </button>
                   <button
                     type="button"
                     aria-label="ፍለጋ"
@@ -1014,6 +1049,23 @@ export function PublicSite(props: PublicSiteProps) {
                 </button>
               );
             })}
+            {isApprovedStudent && (
+              <button
+                type="button"
+                onClick={openStudentChat}
+                className="py-2.5 text-left text-amber-300 font-semibold border-t border-white/10 inline-flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <MessagesSquare className="w-4 h-4" />
+                  <span>የተማሪዎች ውይይት (ቡድን እና የግል)</span>
+                </span>
+                {unreadChatCount > 0 && (
+                  <span className="px-2 py-0.5 text-[11px] font-mono font-bold tabular-nums bg-emerald-400 text-[#1F1915] rounded-full">
+                    {unreadChatCount}
+                  </span>
+                )}
+              </button>
+            )}
           </nav>
         )}
         <div aria-hidden="true" className="hareg-band" />
@@ -1264,11 +1316,27 @@ export function PublicSite(props: PublicSiteProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => go('exams')}
+                      onClick={() => {
+                        setInitialPortalTab(null);
+                        go('exams');
+                      }}
                       className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-white border border-[#DFCFAF] text-[#143A6B] rounded-md hover:bg-[#F3E7C9] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <GraduationCap className="w-4 h-4 text-[#8B1E1E]" />
                       <span>ፈተናዎች፣ ውጤት እና የተማሪ ፖርታል</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openStudentChat}
+                      className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#FBF4E2] border border-[#C9973E] text-[#143A6B] rounded-md hover:bg-[#F3E7C9] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <MessagesSquare className="w-4 h-4 text-[#0B53A6]" />
+                      <span>የተማሪዎች ውይይት (ቡድን እና የግል)</span>
+                      {unreadChatCount > 0 && (
+                        <span className="font-mono text-xs font-bold text-[#8B1E1E] tabular-nums">
+                          · {unreadChatCount} አዲስ
+                        </span>
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1569,9 +1637,17 @@ export function PublicSite(props: PublicSiteProps) {
                     personalAlerts={studentPersonalAlerts}
                     myQuestions={studentMyQuestions}
                     faqQuestions={publicFaqQuestions}
+                    studentDirectory={studentDirectory}
+                    chatGroupRooms={chatGroupRooms}
+                    chatDirectRooms={chatDirectRooms}
+                    chatReadMap={chatReadMap}
+                    unreadChatCount={unreadChatCount}
+                    onMarkChatRoomRead={onMarkChatRoomRead}
                     hideExamsTab={!hasAnnouncedExams}
                     initialExamId={pendingExamId}
                     onConsumeInitialExam={() => setPendingExamId(null)}
+                    initialTab={initialPortalTab}
+                    onConsumeInitialTab={() => setInitialPortalTab(null)}
                   />
                 </div>
               )

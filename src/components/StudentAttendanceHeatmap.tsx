@@ -1,13 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Flame,
   Info,
-  XCircle,
 } from 'lucide-react';
 import { DEPT_WORKSPACE_CONFIGS } from '../data/departmentWorkspaces';
 import { AttendanceRecord, AttendanceStatus, OfficialDepartment } from '../types';
@@ -64,25 +61,25 @@ const STATUS_META: Record<
   }
 > = {
   present: {
-    labelAm: 'ተገኝቷል',
+    labelAm: '✓',
     glyph: '✓',
     cellCls: 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700',
     badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
   late: {
-    labelAm: 'ዘግይቷል',
-    glyph: '◷',
-    cellCls: 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600',
-    badgeCls: 'bg-amber-50 text-amber-800 border-amber-300',
+    labelAm: '✓',
+    glyph: '✓',
+    cellCls: 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700',
+    badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
   excused: {
-    labelAm: 'በፈቃድ',
-    glyph: '◎',
-    cellCls: 'bg-[#0B53A6] text-white border-[#083E7E] hover:bg-[#09458B]',
-    badgeCls: 'bg-blue-50 text-[#0B53A6] border-blue-200',
+    labelAm: '✕',
+    glyph: '✕',
+    cellCls: 'bg-[#8B1E1E] text-white border-[#6E1616] hover:bg-[#721818]',
+    badgeCls: 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35',
   },
   absent: {
-    labelAm: 'ቀርቷል',
+    labelAm: '✕',
     glyph: '✕',
     cellCls: 'bg-[#8B1E1E] text-white border-[#6E1616] hover:bg-[#721818]',
     badgeCls: 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35',
@@ -449,12 +446,9 @@ export function StudentAttendanceHeatmap({
         </div>
 
         <div className="p-3.5 sm:px-5 space-y-0.5">
-          <p className="text-[11px] font-semibold text-[#5C4E3D]">በሰዓቱ እና ዘግይቶ</p>
+          <p className="text-[11px] font-semibold text-[#5C4E3D]">የተገኘበት (✓)</p>
           <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-700">
-            {metrics.present}{' '}
-            <span className="text-xs font-semibold text-amber-700">
-              (+{metrics.late} ዘግይቶ)
-            </span>
+            {metrics.attended}
           </p>
           <p className="text-[11px] text-[#5C4E3D]">የተሳትፎ ቀናት ድምር</p>
         </div>
@@ -471,13 +465,9 @@ export function StudentAttendanceHeatmap({
         </div>
 
         <div className="p-3.5 sm:px-5 space-y-0.5">
-          <p className="text-[11px] font-semibold text-[#5C4E3D]">በፈቃድ እና ቀሪ</p>
-          <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#1F1915]">
-            {metrics.excused}{' '}
-            <span className="text-xs font-normal text-[#5C4E3D]">በፈቃድ</span>{' '}
-            <span className="text-[#DFCFAF]">·</span>{' '}
-            <span className="text-[#8B1E1E]">{metrics.absent}</span>{' '}
-            <span className="text-xs font-normal text-[#5C4E3D]">ቀሪ</span>
+          <p className="text-[11px] font-semibold text-[#5C4E3D]">የቀረበት (✕)</p>
+          <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#8B1E1E]">
+            {metrics.absent + metrics.excused}
           </p>
           <p className="text-[11px] text-[#5C4E3D]">የዓመቱ የተረጋገጠ ሪፖርት</p>
         </div>
@@ -490,17 +480,20 @@ export function StudentAttendanceHeatmap({
             የ12ቱ ወራት የወር በወር ንጽጽር
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#3D3329]">
-            {(Object.keys(STATUS_META) as AttendanceStatus[]).map((st) => {
+            {(['present', 'absent'] as AttendanceStatus[]).map((st) => {
               const meta = STATUS_META[st];
               return (
-                <span key={st} className="inline-flex items-center gap-1.5 font-medium">
+                <span
+                  key={st}
+                  title={st === 'present' ? 'ተገኝቷል' : 'ቀርቷል'}
+                  className="inline-flex items-center gap-1.5 font-medium"
+                >
                   <span
                     className={`w-4 h-4 rounded-[3px] border inline-flex items-center justify-center text-[9px] font-bold ${meta.cellCls}`}
                     aria-hidden="true"
                   >
                     {meta.glyph}
                   </span>
-                  <span>{meta.labelAm}</span>
                 </span>
               );
             })}
@@ -788,15 +781,8 @@ export function StudentAttendanceHeatmap({
             </div>
             <div className="divide-y divide-[#DFCFAF] bg-[#FFFDF7]">
               {inspectedRecords.map((rec) => {
-                const meta = STATUS_META[rec.status];
-                const StatusIcon =
-                  rec.status === 'present'
-                    ? CheckCircle2
-                    : rec.status === 'late'
-                    ? Clock
-                    : rec.status === 'excused'
-                    ? Info
-                    : XCircle;
+                const isPresent = rec.status === 'present' || rec.status === 'late';
+                const meta = STATUS_META[isPresent ? 'present' : 'absent'];
                 const deptName =
                   DEPT_WORKSPACE_CONFIGS[rec.department]?.nameAm || rec.department;
 
@@ -817,10 +803,11 @@ export function StudentAttendanceHeatmap({
                       </p>
                     </div>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold rounded border self-start sm:self-center shrink-0 ${meta.badgeCls}`}
+                      title={isPresent ? 'ተገኝቷል' : 'ቀርቷል'}
+                      aria-label={isPresent ? 'ተገኝቷል' : 'ቀርቷል'}
+                      className={`inline-flex items-center justify-center px-2.5 py-1 text-xs font-bold rounded border self-start sm:self-center shrink-0 min-w-[32px] ${meta.badgeCls}`}
                     >
-                      <StatusIcon className="w-3.5 h-3.5" />
-                      <span>{meta.labelAm}</span>
+                      <span className="leading-none">{meta.labelAm}</span>
                     </span>
                   </div>
                 );

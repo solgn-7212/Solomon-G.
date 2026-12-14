@@ -1100,8 +1100,7 @@ export function StudentNotificationManager({
                           <td className="py-3 px-3 min-w-[200px]">
                             <p className="text-xs font-bold text-[#8B1E1E]">{row.reasonSummary}</p>
                             <p className="text-[11px] text-[#5C4E3D] tabular-nums mt-0.5">
-                              ተገኝቷል: {row.presentCount} · ዘግይቷል: {row.lateCount} · ቀርቷል:{' '}
-                              {row.absentCount}
+                              ✓: {row.presentCount + row.lateCount} · ✕: {row.absentCount}
                             </p>
                           </td>
                           <td className="py-3 px-3 min-w-[210px]">

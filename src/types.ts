@@ -404,6 +404,11 @@ export interface StudentAccount {
   profile?: StudentRegistrationProfile;
   status: StudentAccountStatus;
   rejectionReason?: string;
+  firstLoginAtMs?: number;
+  lastLoginAtMs?: number;
+  lastActiveAtMs?: number;
+  totalActiveSeconds?: number;
+  loginCount?: number;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
 }
@@ -1080,6 +1085,118 @@ export interface PaymentTransactionLock {
   submissionId: string;
   status: PaymentTransactionLockStatus;
   academicYear: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface AdminDeviceEntry {
+  deviceId: string;
+  label: string;
+  registeredAt: string;
+  lastSeenAt: string;
+}
+
+export type AdminRole = 'super_admin' | 'client_admin';
+export type AdminAccountStatus = 'pending' | 'approved' | 'rejected' | 'disabled';
+
+export interface AdminAccount {
+  id: string; // adm_{phoneKey}
+  phoneKey: string;
+  phone: string;
+  passwordSalt: string;
+  passwordHash: string;
+  fullName: string;
+  baptismalName: string;
+  role: AdminRole;
+  status: AdminAccountStatus;
+  ownerEmail: string;
+  phoneVerified?: boolean;
+  googleUid?: string;
+  googleEmail?: string;
+  assignedScope?: 'all' | OfficialDepartment;
+  approvedByUid?: string;
+  rejectionReason?: string;
+  authorizedDevices: AdminDeviceEntry[];
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface AdminUidMapEntry {
+  id: string; // Firebase Auth UID of approved client admin
+  accountId: string; // adm_{phoneKey}
+  phoneKey: string;
+  fullName: string;
+  role: 'client_admin';
+  status: AdminAccountStatus;
+  assignedScope: 'all' | OfficialDepartment;
+  approvedByUid: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface AdminDeviceLock {
+  id: string; // primary_super_admin
+  ownerEmail: string;
+  authorizedDevices: AdminDeviceEntry[];
+  maxDevices: number;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface AdminPhoneSession {
+  uid: string;
+  phoneKey: string;
+  phone: string;
+  fullName: string;
+  baptismalName: string;
+  role: AdminRole;
+  assignedScope?: 'all' | OfficialDepartment;
+  status: AdminAccountStatus;
+}
+
+export type StudentChatRoomType = 'group' | 'direct';
+
+export interface StudentChatRoom {
+  id: string; // grp_all_students | grp_class_{level} | grp_c_{ts}_{rand} | dm_{uidA}_{uidB}
+  roomType: StudentChatRoomType;
+  title: string;
+  description: string;
+  classScope: 'all' | ClassLevelKey;
+  isOpenToClass: boolean;
+  member1Uid: string; // For direct chat: smaller stu_ UID; '' for group
+  member2Uid: string; // For direct chat: larger stu_ UID; '' for group
+  participantUids: string[];
+  participantNames: Record<string, string>;
+  createdByUid: string;
+  createdByName: string;
+  lastMessageText: string;
+  lastMessageSenderUid: string;
+  lastMessageSenderName: string;
+  lastMessageAtMs: number;
+  messageCount: number;
+  pinnedMessageId?: string;
+  pinnedMessageText?: string;
+  pinnedMessageSenderName?: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface StudentChatMessage {
+  id: string;
+  roomId: string;
+  roomType: StudentChatRoomType;
+  senderUid: string;
+  senderName: string;
+  senderBaptismalName: string;
+  senderClassLevel: ClassLevelKey;
+  recipientUid: string; // For direct chat: peer stu_ UID; '' for group
+  text: string;
+  replyToId: string;
+  replyToSenderName: string;
+  replyToSnippet: string;
+  forwardedFromName?: string;
+  editedAtMs?: number;
+  reactions?: Record<string, string[]>;
   createdAt?: Timestamp | string;
   updatedAt?: Timestamp | string;
 }

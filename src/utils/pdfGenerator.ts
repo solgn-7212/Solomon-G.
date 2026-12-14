@@ -1336,14 +1336,12 @@ export async function downloadStudentReportCardPdf(input: ReportCardPdfInput): P
   ctx.strokeRect(MARGIN_X, y, CONTENT_WIDTH, 86);
 
   const attCols: Array<[string, number, string]> = [
-    ['የተገኘ (Present)', presentCount, '#065F46'],
-    ['ዘግይቶ የመጣ (Late)', lateCount, '#9A3412'],
-    ['በፍቃድ የቀረ (Excused)', excusedCount, '#183A66'],
-    ['ያለ ፍቃድ የቀረ (Absent)', absentCount, '#8B1E1E'],
+    ['✓ የተገኘ', presentCount + lateCount, '#065F46'],
+    ['✕ የቀረ', absentCount + excusedCount, '#8B1E1E'],
   ];
-  const attW = CONTENT_WIDTH / 4;
+  const attW = CONTENT_WIDTH / 2;
   attCols.forEach(([aLabel, aCount, aColor], idx) => {
-    const ax = MARGIN_X + idx * attW + 20;
+    const ax = MARGIN_X + idx * attW + 24;
     ctx.fillStyle = '#6E5D48';
     ctx.font = `600 15px ${ETHIOPIC_FONT_STACK}`;
     ctx.fillText(aLabel, ax, y + 16);

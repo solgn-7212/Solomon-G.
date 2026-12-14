@@ -42,6 +42,7 @@ import {
   suggestClassLevelFromAge,
 } from '../utils/validation';
 import { BranaBookFrame, EthiopianCrossMark } from './ManuscriptOrnaments';
+import { PhoneOtpVerificationStep, VerifiedPhoneResult } from './PhoneOtpVerificationStep';
 import { PinResetRequestBox } from './PinResetRequestBox';
 
 const DRAFT_STORAGE_KEY = 'dtkm_student_reg_draft_v3';
@@ -186,6 +187,7 @@ export function StudentAuthGate({
     canLogin: boolean;
   } | null>(null);
   const [resubmitMode, setResubmitMode] = useState(false);
+  const [verifiedPhoneResult, setVerifiedPhoneResult] = useState<VerifiedPhoneResult | null>(null);
   const [downloadingSlip, setDownloadingSlip] = useState(false);
 
   // Sync external persisted pending account (e.g., returning to the mobile app before approval)
@@ -510,39 +512,8 @@ export function StudentAuthGate({
       setPendingAccount(null);
       onClearPendingAccount?.();
     }
-  };
-
-  const handlePhoneBlurCheck = async () => {
-    if (mode !== 'register' || resubmitMode) return;
-    const digits = phoneInput.replace(/[^\d]/g, '');
-    if (digits.length < 9) {
-      setPhoneAlreadyExistsNotice(null);
-      return;
-    }
-    try {
-      const check = await checkStudentPhoneExists(phoneInput);
-      if (!check.exists) {
-        setPhoneAlreadyExistsNotice(null);
-        return;
-      }
-      if (check.status === 'approved') {
-        setPhoneAlreadyExistsNotice({
-          message: `${check.fullName ? `«${check.fullName}» ` : ''}ይህ ስልክ ቁጥር ቀድሞ ተመዝግቦ ጸድቋል።`,
-          canLogin: true,
-        });
-      } else if (check.status === 'rejected') {
-        setPhoneAlreadyExistsNotice({
-          message: `${check.fullName ? `«${check.fullName}» ` : ''}ቀደም ሲል የተላከው ምዝገባ ማስተካከያ ያስፈልገዋል${check.rejectionReason ? ` (${check.rejectionReason})` : ''}።`,
-          canLogin: true,
-        });
-      } else {
-        setPhoneAlreadyExistsNotice({
-          message: `${check.fullName ? `«${check.fullName}» ` : ''}ምዝገባዎ ተልኮ የአስተዳዳሪ ማጽደቂያ በመጠበቅ ላይ ነው።`,
-          canLogin: true,
-        });
-      }
-    } catch {
-      // Quietly ignore transient offline check on blur; submit will validate cleanly
+    if (nextMode !== 'register') {
+      setVerifiedPhoneResult(null);
     }
   };
 
@@ -588,6 +559,11 @@ export function StudentAuthGate({
     const parsedNames = splitFullNameParts(fullNameInput);
     if (parsedNames.fullName.length < 2) {
       setErrorMsg('እባክዎ ሙሉ ስምዎን (ለምሳሌ፡ ሰለሞን ጌታሁን) ያስገቡ።');
+      return;
+    }
+
+    if (!resubmitMode && !verifiedPhoneResult) {
+      setErrorMsg('እባክዎ መጀመሪያ የስልክ ቁጥርዎን በSMS OTP ኮድ ያረጋግጡ።');
       return;
     }
 
@@ -1030,9 +1006,56 @@ export function StudentAuthGate({
 
             <PinResetRequestBox accountRole="student" defaultPhone={phoneInput} />
           </form>
+        ) : !resubmitMode && !verifiedPhoneResult ? (
+          /* ==============================================================
+             MODE B · STEP 1: REAL PHONE OTP VERIFICATION GATE
+             ============================================================== */
+          <div className="space-y-4">
+            <PhoneOtpVerificationStep
+              purpose="student_register"
+              initialPhone={phoneInput}
+              title="የተማሪ ስልክ ቁጥር ማረጋገጫ (OTP)"
+              subtitle="የሚመዘገቡበት ስልክ ቁጥር ትክክለኛ መሆኑን ለማረጋገጥ ባለ 6-አኃዝ ኮድ በSMS ይላክልዎታል። ኮዱን ካስገቡ በኋላ ወደ ሙሉው የምዝገባ ቅጽ ይገባሉ።"
+              onBeforeSendOtp={async (rawPhone) => {
+                const check = await checkStudentPhoneExists(rawPhone);
+                if (check.exists) {
+                  const statusMsg =
+                    check.status === 'approved'
+                      ? `${check.fullName ? `«${check.fullName}» ` : ''}ይህ ስልክ ቁጥር ቀድሞ ተመዝግቦ ጸድቋል። እባክዎ «ተማሪ ነኝ — ግባ» በሚለው ይግቡ።`
+                      : check.status === 'rejected'
+                      ? `${check.fullName ? `«${check.fullName}» ` : ''}ቀደም ሲል የተላከው ምዝገባ ማስተካከያ ያስፈልገዋል። በመግቢያ በኩል ይግቡ።`
+                      : `${check.fullName ? `«${check.fullName}» ` : ''}ምዝገባዎ ተልኮ ማጽደቂያ በመጠበቅ ላይ ነው።`;
+                  setPhoneAlreadyExistsNotice({ message: statusMsg, canLogin: true });
+                  throw new Error(statusMsg);
+                }
+                setPhoneAlreadyExistsNotice(null);
+              }}
+              onVerified={(res) => {
+                setVerifiedPhoneResult(res);
+                setPhoneInput(res.displayPhone || res.e164Phone);
+                setPhoneAlreadyExistsNotice(null);
+                setErrorMsg(null);
+              }}
+              onSwitchToLogin={() => switchMode('login')}
+            />
+            {phoneAlreadyExistsNotice && (
+              <div className="border border-amber-400/80 bg-[#FDF1D6] text-[#7A350B] rounded-md px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span>{phoneAlreadyExistsNotice.message}</span>
+                {phoneAlreadyExistsNotice.canLogin && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="font-bold text-[#0B53A6] hover:underline cursor-pointer shrink-0"
+                  >
+                    ወደ መግቢያ ሂድ →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
           /* ==============================================================
-             MODE B: FAST SINGLE-PAGE STUDENT REGISTRATION
+             MODE B · STEP 2: STUDENT REGISTRATION FORM (AFTER OTP VERIFICATION)
              ============================================================== */
           <form onSubmit={handleFastRegisterSubmit} noValidate className="space-y-4">
             {/* Top Context Line */}
@@ -1055,18 +1078,36 @@ export function StudentAuthGate({
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4E3D]">
-                <span>በአንድ ገጽ በፍጥነት ይመዝገቡ (ኢሜይል አያስፈልግም)።</span>
-                {hasAnyDraftInput && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 text-xs">
+                  <span className="font-bold text-emerald-800 inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                    <span>ደረጃ 2 ከ 2 — ስልክ ቁጥር ({verifiedPhoneResult?.e164Phone || phoneInput}) በOTP ተረጋግጧል</span>
+                  </span>
                   <button
                     type="button"
-                    onClick={clearDraftAndResetForm}
-                    className="text-[#8B1E1E] font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer"
+                    onClick={() => {
+                      setVerifiedPhoneResult(null);
+                      setErrorMsg(null);
+                    }}
+                    className="text-[#0B53A6] font-bold hover:underline cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>ቅጹን አጽዳ</span>
+                    ስልክ ቀይር
                   </button>
-                )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4E3D]">
+                  <span>የምዝገባ ቅጹን ይሙሉ (ኢሜይል አያስፈልግም)።</span>
+                  {hasAnyDraftInput && (
+                    <button
+                      type="button"
+                      onClick={clearDraftAndResetForm}
+                      className="text-[#8B1E1E] font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>ቅጹን አጽዳ</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1086,26 +1127,20 @@ export function StudentAuthGate({
               />
             </div>
 
-            {/* 2. Phone + Single PIN */}
+            {/* 2. Verified Phone (locked) + Single PIN */}
             {!resubmitMode && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#3D3329] mb-1">
-                    ስልክ ቁጥር *
+                    የተረጋገጠ ስልክ ቁጥር ✓
                   </label>
                   <div className="relative">
-                    <Phone className="w-4 h-4 text-[#7D6C57] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Phone className="w-4 h-4 text-emerald-700 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="tel"
-                      required
-                      value={phoneInput}
-                      onChange={(e) => {
-                        setPhoneInput(e.target.value);
-                        if (phoneAlreadyExistsNotice) setPhoneAlreadyExistsNotice(null);
-                      }}
-                      onBlur={() => void handlePhoneBlurCheck()}
-                      placeholder="0912345678"
-                      className="min-h-[44px] w-full pl-9 pr-3 py-2.5 text-sm font-mono tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                      readOnly
+                      value={verifiedPhoneResult?.e164Phone || phoneInput}
+                      className="min-h-[44px] w-full pl-9 pr-3 py-2.5 text-sm font-mono tabular-nums bg-emerald-50/60 border border-emerald-300 text-[#1F1915] rounded-md cursor-not-allowed"
                     />
                   </div>
                 </div>

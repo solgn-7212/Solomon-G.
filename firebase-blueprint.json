@@ -597,6 +597,11 @@
           "enum": ["pending", "reviewed", "approved", "rejected", "archived"]
         },
         "rejectionReason": { "type": "string", "maxLength": 500 },
+        "firstLoginAtMs": { "type": "number" },
+        "lastLoginAtMs": { "type": "number" },
+        "lastActiveAtMs": { "type": "number" },
+        "totalActiveSeconds": { "type": "number" },
+        "loginCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -2149,6 +2154,235 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Phone-number and password credentials for Super Admin and Client Admin accounts keyed by adm_{phoneKey}, bound to OTP phone verification and a strict maximum of 2 authorized devices.",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baptismalName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["super_admin", "client_admin"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "disabled"] },
+        "ownerEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "phoneVerified": { "type": "boolean" },
+        "googleUid": { "type": "string", "maxLength": 128 },
+        "googleEmail": { "type": "string", "maxLength": 160 },
+        "assignedScope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "authorizedDevices": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "deviceId": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+              "label": { "type": "string", "minLength": 2, "maxLength": 80 },
+              "registeredAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+              "lastSeenAt": { "type": "string", "minLength": 10, "maxLength": 40 }
+            }
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "phoneKey",
+        "phone",
+        "passwordSalt",
+        "passwordHash",
+        "fullName",
+        "baptismalName",
+        "role",
+        "status",
+        "ownerEmail",
+        "authorizedDevices",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUidMap": {
+      "title": "AdminUidMap",
+      "description": "Approved Client Admin RBAC authorization lookup keyed by Firebase Google Auth UID.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^adm_[0-9]{9,15}$" },
+        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["client_admin"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "disabled"] },
+        "assignedScope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "education_training",
+            "mezmur_arts",
+            "hr_admin",
+            "program_gubae",
+            "finance_property",
+            "info_relations",
+            "planning_dev"
+          ]
+        },
+        "approvedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId",
+        "phoneKey",
+        "fullName",
+        "role",
+        "status",
+        "assignedScope",
+        "approvedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminDeviceLock": {
+      "title": "AdminDeviceLock",
+      "description": "Strict 2-device concurrency lock for Super Admin access keyed by primary_super_admin.",
+      "type": "object",
+      "properties": {
+        "ownerEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "authorizedDevices": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "properties": {
+              "deviceId": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+              "label": { "type": "string", "minLength": 2, "maxLength": 80 },
+              "registeredAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+              "lastSeenAt": { "type": "string", "minLength": 10, "maxLength": 40 }
+            }
+          }
+        },
+        "maxDevices": { "type": "integer", "minimum": 2, "maximum": 2 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerEmail",
+        "authorizedDevices",
+        "maxDevices",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentChatRoom": {
+      "title": "StudentChatRoom",
+      "description": "Group or 1-on-1 direct student chat room persisted across devices and synced in real time.",
+      "type": "object",
+      "properties": {
+        "roomType": { "type": "string", "enum": ["group", "direct"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 240 },
+        "classScope": {
+          "type": "string",
+          "enum": ["all", "kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "isOpenToClass": { "type": "boolean" },
+        "member1Uid": { "type": "string", "maxLength": 64 },
+        "member2Uid": { "type": "string", "maxLength": 64 },
+        "participantUids": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "participantNames": { "type": "object" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageSenderUid": { "type": "string", "maxLength": 64 },
+        "lastMessageSenderName": { "type": "string", "maxLength": 120 },
+        "lastMessageAtMs": { "type": "integer", "minimum": 0 },
+        "messageCount": { "type": "integer", "minimum": 0 },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageText": { "type": "string", "maxLength": 200 },
+        "pinnedMessageSenderName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomType",
+        "title",
+        "description",
+        "classScope",
+        "isOpenToClass",
+        "member1Uid",
+        "member2Uid",
+        "participantUids",
+        "participantNames",
+        "createdByUid",
+        "createdByName",
+        "lastMessageText",
+        "lastMessageSenderUid",
+        "lastMessageSenderName",
+        "lastMessageAtMs",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentChatMessage": {
+      "title": "StudentChatMessage",
+      "description": "Individual chat message sent by an approved student in a group or 1-on-1 direct chat room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomType": { "type": "string", "enum": ["group", "direct"] },
+        "senderUid": { "type": "string", "minLength": 13, "maxLength": 24, "pattern": "^stu_[0-9]{9,15}$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderBaptismalName": { "type": "string", "maxLength": 100 },
+        "senderClassLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "recipientUid": { "type": "string", "maxLength": 64 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSenderName": { "type": "string", "maxLength": 120 },
+        "replyToSnippet": { "type": "string", "maxLength": 160 },
+        "forwardedFromName": { "type": "string", "maxLength": 120 },
+        "editedAtMs": { "type": "integer", "minimum": 0 },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId",
+        "roomType",
+        "senderUid",
+        "senderName",
+        "senderBaptismalName",
+        "senderClassLevel",
+        "recipientUid",
+        "text",
+        "replyToId",
+        "replyToSenderName",
+        "replyToSnippet",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2319,6 +2553,26 @@
     "/paymentTransactionLocks/{txKey}": {
       "schema": { "$ref": "#/entities/PaymentTransactionLock" },
       "description": "Zero-PII atomic uniqueness index keyed by normalized Transaction ID (txKey) blocking duplicate submissions and duplicate approvals."
+    },
+    "/adminAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Phone-number and password credentials for Super Admin and Client Admin accounts keyed by adm_{phoneKey}, bound to OTP verification, owner Google email, and 2-device limit."
+    },
+    "/adminUidMap/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUidMap" },
+      "description": "Approved Client Admin authorization mapping keyed by Google Auth UID; managed exclusively by the Super Admin."
+    },
+    "/adminDeviceLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/AdminDeviceLock" },
+      "description": "Atomic 2-device concurrency registry for Super Admin sessions keyed by primary_super_admin."
+    },
+    "/studentChatRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/StudentChatRoom" },
+      "description": "Student group and 1-on-1 direct chat rooms persisted in Firestore for approved Sunday School students."
+    },
+    "/studentChatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/StudentChatMessage" },
+      "description": "Real-time messages exchanged inside student group and individual chat rooms."
     }
   }
 }

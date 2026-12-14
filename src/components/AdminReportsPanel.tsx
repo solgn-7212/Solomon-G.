@@ -271,8 +271,8 @@ export function AdminReportsPanel({
                 <tr className="bg-[#FBF4E2]/75 border-b border-[#DFCFAF] text-[11px] font-bold text-[#8B1E1E]">
                   <th className="py-2.5 px-4">ተማሪ</th>
                   <th className="py-2.5 px-3">ክፍል</th>
-                  <th className="py-2.5 px-3 text-right">ተገኝቷል</th>
-                  <th className="py-2.5 px-3 text-right">ቀርቷል</th>
+                  <th className="py-2.5 px-3 text-right font-bold text-emerald-800" title="ተገኝቷል" aria-label="ተገኝቷል">✓</th>
+                  <th className="py-2.5 px-3 text-right font-bold text-[#8B1E1E]" title="ቀርቷል" aria-label="ቀርቷል">✕</th>
                   <th className="py-2.5 px-4 text-right">መገኘት %</th>
                 </tr>
               </thead>

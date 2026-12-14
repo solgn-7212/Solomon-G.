@@ -36,10 +36,10 @@ interface ParentPortalSectionProps {
 }
 
 const ATTENDANCE_STATUS_LABEL: Record<AttendanceStatus, { text: string; colorClass: string }> = {
-  present: { text: 'ተገኝቷል/ለች', colorClass: 'text-emerald-800' },
-  absent: { text: 'ቀርቷል/ታለች', colorClass: 'text-[#8B1E1E]' },
-  excused: { text: 'በፈቃድ የቀረ', colorClass: 'text-amber-800' },
-  late: { text: 'ዘግይቷል/ታለች', colorClass: 'text-amber-800' },
+  present: { text: '✓', colorClass: 'text-emerald-800 font-bold' },
+  late: { text: '✓', colorClass: 'text-emerald-800 font-bold' },
+  excused: { text: '✕', colorClass: 'text-[#8B1E1E] font-bold' },
+  absent: { text: '✕', colorClass: 'text-[#8B1E1E] font-bold' },
 };
 
 export function ParentPortalSection({ onNavigate }: ParentPortalSectionProps) {
@@ -69,16 +69,17 @@ export function ParentPortalSection({ onNavigate }: ParentPortalSectionProps) {
 
   const attendanceStats = useMemo(() => {
     if (!summary) {
-      return { total: 0, present: 0, excusedOrLate: 0, absent: 0, ratePercent: 0 };
+      return { total: 0, present: 0, absent: 0, ratePercent: 0 };
     }
     const total = summary.attendance.length;
-    const present = summary.attendance.filter((a) => a.status === 'present').length;
-    const excusedOrLate = summary.attendance.filter(
-      (a) => a.status === 'excused' || a.status === 'late'
+    const present = summary.attendance.filter(
+      (a) => a.status === 'present' || a.status === 'late'
     ).length;
-    const absent = summary.attendance.filter((a) => a.status === 'absent').length;
-    const ratePercent = total > 0 ? Math.round(((present + excusedOrLate) / total) * 100) : 0;
-    return { total, present, excusedOrLate, absent, ratePercent };
+    const absent = summary.attendance.filter(
+      (a) => a.status === 'absent' || a.status === 'excused'
+    ).length;
+    const ratePercent = total > 0 ? Math.round((present / total) * 100) : 0;
+    return { total, present, absent, ratePercent };
   }, [summary]);
 
   if (!summary) {
@@ -240,13 +241,13 @@ export function ParentPortalSection({ onNavigate }: ParentPortalSectionProps) {
             </p>
           </div>
           <div className="bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg p-4">
-            <p className="text-xs text-[#5C4E3D]">የተገኘበት</p>
+            <p className="text-xs text-[#5C4E3D]">የተገኘበት (✓)</p>
             <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
               {attendanceStats.present}
             </p>
           </div>
           <div className="bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg p-4">
-            <p className="text-xs text-[#5C4E3D]">የቀረበት (ያለ ፈቃድ)</p>
+            <p className="text-xs text-[#5C4E3D]">የቀረበት (✕)</p>
             <p className="text-2xl font-bold font-mono text-[#8B1E1E] tabular-nums mt-1">
               {attendanceStats.absent}
             </p>

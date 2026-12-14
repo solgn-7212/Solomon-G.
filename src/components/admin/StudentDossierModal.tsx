@@ -1925,29 +1925,17 @@ export function StudentDossierModal({
                         </p>
                       ) : (
                         <>
-                          <div className="grid grid-cols-4 gap-2 text-center">
+                          <div className="grid grid-cols-2 gap-2 text-center">
                             <div className="bg-emerald-50 border border-emerald-200 rounded p-2">
-                              <p className="text-[10px] text-emerald-800">ተገኝቷል</p>
+                              <p className="text-xs font-bold text-emerald-800" title="ተገኝቷል" aria-label="ተገኝቷል">✓</p>
                               <p className="text-sm font-bold font-mono text-emerald-700 tabular-nums">
-                                {studentAttendanceSummary.present}
-                              </p>
-                            </div>
-                            <div className="bg-amber-50 border border-amber-200 rounded p-2">
-                              <p className="text-[10px] text-amber-800">ዘግይቷል</p>
-                              <p className="text-sm font-bold font-mono text-amber-800 tabular-nums">
-                                {studentAttendanceSummary.late}
-                              </p>
-                            </div>
-                            <div className="bg-blue-50 border border-blue-200 rounded p-2">
-                              <p className="text-[10px] text-[#0B53A6]">በፈቃድ</p>
-                              <p className="text-sm font-bold font-mono text-[#0B53A6] tabular-nums">
-                                {studentAttendanceSummary.excused}
+                                {studentAttendanceSummary.present + studentAttendanceSummary.late}
                               </p>
                             </div>
                             <div className="bg-[#FDF2F2] border border-[#8B1E1E]/30 rounded p-2">
-                              <p className="text-[10px] text-[#8B1E1E]">ቀርቷል</p>
+                              <p className="text-xs font-bold text-[#8B1E1E]" title="ቀርቷል" aria-label="ቀርቷል">✕</p>
                               <p className="text-sm font-bold font-mono text-[#8B1E1E] tabular-nums">
-                                {studentAttendanceSummary.absent}
+                                {studentAttendanceSummary.absent + studentAttendanceSummary.excused}
                               </p>
                             </div>
                           </div>
@@ -1958,15 +1946,9 @@ export function StudentDossierModal({
                                 className="flex items-center justify-between text-[11px] text-[#4D3620]"
                               >
                                 <span className="truncate">{att.sessionTitle}</span>
-                                <span className="font-mono text-[#5C4E3D] shrink-0 ml-2">
+                                <span className="font-mono text-[#5C4E3D] shrink-0 ml-2 font-bold">
                                   {att.sessionDate} ·{' '}
-                                  {att.status === 'present'
-                                    ? 'ተገኝቷል'
-                                    : att.status === 'late'
-                                    ? 'ዘግይቷል'
-                                    : att.status === 'excused'
-                                    ? 'በፈቃድ'
-                                    : 'ቀርቷል'}
+                                  {att.status === 'present' || att.status === 'late' ? '✓' : '✕'}
                                 </span>
                               </div>
                             ))}

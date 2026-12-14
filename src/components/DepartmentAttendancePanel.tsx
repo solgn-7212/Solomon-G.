@@ -53,25 +53,29 @@ interface RosterStudent {
 
 const ATTENDANCE_STATUS_META: Record<
   AttendanceStatus,
-  { labelAm: string; activeCls: string; badgeCls: string }
+  { labelAm: string; ariaLabelAm: string; activeCls: string; badgeCls: string }
 > = {
   present: {
-    labelAm: 'ተገኝቷል',
+    labelAm: '✓',
+    ariaLabelAm: 'ተገኝቷል',
     activeCls: 'bg-emerald-700 text-white border-emerald-700',
     badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
   late: {
-    labelAm: 'ዘግይቷል',
-    activeCls: 'bg-amber-600 text-white border-amber-600',
-    badgeCls: 'bg-amber-50 text-amber-800 border-amber-300',
+    labelAm: '✓',
+    ariaLabelAm: 'ተገኝቷል',
+    activeCls: 'bg-emerald-700 text-white border-emerald-700',
+    badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
   excused: {
-    labelAm: 'በፈቃድ',
-    activeCls: 'bg-[#0B53A6] text-white border-[#0B53A6]',
-    badgeCls: 'bg-blue-50 text-[#0B53A6] border-blue-200',
+    labelAm: '✕',
+    ariaLabelAm: 'ቀርቷል',
+    activeCls: 'bg-[#8B1E1E] text-white border-[#8B1E1E]',
+    badgeCls: 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35',
   },
   absent: {
-    labelAm: 'ቀርቷል',
+    labelAm: '✕',
+    ariaLabelAm: 'ቀርቷል',
     activeCls: 'bg-[#8B1E1E] text-white border-[#8B1E1E]',
     badgeCls: 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35',
   },
@@ -277,7 +281,8 @@ export function DepartmentAttendancePanel({
     let loadedTitle = '';
     for (const rec of records) {
       if (rec.sessionDate === sessionDate) {
-        nextStatus[rec.studentUid] = rec.status;
+        nextStatus[rec.studentUid] =
+          rec.status === 'present' || rec.status === 'late' ? 'present' : 'absent';
         nextNotes[rec.studentUid] = rec.notes || '';
         if (!loadedTitle && rec.sessionTitle) {
           loadedTitle = rec.sessionTitle;
@@ -562,10 +567,12 @@ export function DepartmentAttendancePanel({
           <button
             type="button"
             onClick={() => handleMarkAllFiltered('present')}
+            title="ሁሉንም ✓"
+            aria-label={`ሁሉንም ✓ (${pagedRoster.length})`}
             className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-300 text-emerald-800 rounded hover:bg-emerald-100 whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
           >
             <UserCheck className="w-3.5 h-3.5" />
-            <span>ሁሉንም ተገኝቷል ({pagedRoster.length})</span>
+            <span>ሁሉም ✓ ({pagedRoster.length})</span>
           </button>
         </div>
 
@@ -605,7 +612,7 @@ export function DepartmentAttendancePanel({
                   </div>
 
                   <div className="inline-flex flex-wrap items-center gap-1 shrink-0">
-                    {(['present', 'late', 'excused', 'absent'] as AttendanceStatus[]).map(
+                    {(['present', 'absent'] as AttendanceStatus[]).map(
                       (statusKey) => {
                         const meta = ATTENDANCE_STATUS_META[statusKey];
                         const isSelected = curStatus === statusKey;
@@ -613,13 +620,15 @@ export function DepartmentAttendancePanel({
                           <button
                             key={statusKey}
                             type="button"
+                            title={meta.ariaLabelAm}
+                            aria-label={meta.ariaLabelAm}
                             onClick={() =>
                               setDraftStatusMap((prev) => ({
                                 ...prev,
                                 [st.studentUid]: statusKey,
                               }))
                             }
-                            className={`px-2.5 py-1 text-xs font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                            className={`px-3 py-1 text-xs font-bold min-w-[38px] text-center rounded border transition-colors whitespace-nowrap cursor-pointer ${
                               isSelected
                                 ? meta.activeCls
                                 : 'bg-[#FFFDF7] text-[#4A3E31] border-[#D4C29E] hover:bg-[#F3E7C9]'
@@ -778,6 +787,8 @@ export function DepartmentAttendancePanel({
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span
+                        title={meta.ariaLabelAm}
+                        aria-label={meta.ariaLabelAm}
                         className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${meta.badgeCls}`}
                       >
                         {meta.labelAm}

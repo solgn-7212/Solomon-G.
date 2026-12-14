@@ -8,12 +8,15 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
+  Query,
   query,
   QueryConstraint,
   QueryDocumentSnapshot,
+  QuerySnapshot,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -35,7 +38,14 @@ import {
   AbsenceReasonCategory,
   AbsenceRequest,
   AbsenceRequestStatus,
+  AdminAccount,
+  AdminAccountStatus,
+  AdminDeviceEntry,
+  AdminDeviceLock,
+  AdminPhoneSession,
   AdminRecord,
+  AdminRole,
+  AdminUidMapEntry,
   AgeGroup,
   AnnualSubjectKey,
   Assignment,
@@ -110,6 +120,9 @@ import {
   StudentAlertType,
   StudentAnnualResult,
   StudentCertificate,
+  StudentChatMessage,
+  StudentChatRoom,
+  StudentChatRoomType,
   StudentDelegate,
   StudentDelegateStatus,
   StudentDirectoryEntry,
@@ -146,8 +159,10 @@ import {
   buildWelcomeApprovalContent,
   sendEmailsViaBackend,
 } from './notificationEmailService';
+import { getDeviceLabel, getOrCreateDeviceId, MAX_ADMIN_DEVICES } from '../utils/deviceLock';
 import {
   generateRandomSalt,
+  hashAdminPassword,
   hashDepartmentPasscode,
   hashStudentPassword,
   hashTeacherPassword,
@@ -156,6 +171,7 @@ import {
   normalizePhoneToKey,
   normalizeTransactionIdKey,
   sanitizeText,
+  validateAdminAccountPayload,
   validateAdminTeacherAccountUpdatePayload,
   validateAssignmentPayload,
   validateAssignmentSubmissionPayload,
@@ -200,15 +216,52 @@ import {
   validateAbsenceRequestPayload,
   validateStudentDelegatePayload,
   validateClassSessionLogPayload,
+  buildDirectChatRoomId,
+  validateStudentChatRoomPayload,
+  validateStudentChatMessagePayload,
 } from '../utils/validation';
 
+export async function resolveAdminIdentity(
+  uid: string,
+  email: string | null | undefined,
+  emailVerified: boolean
+): Promise<{
+  isAdmin: boolean;
+  role: AdminRole | null;
+  uidMap: AdminUidMapEntry | null;
+}> {
+  if (!emailVerified || !uid) {
+    return { isAdmin: false, role: null, uidMap: null };
+  }
+  if (email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    return { isAdmin: true, role: 'super_admin', uidMap: null };
+  }
+  const path = `adminUidMap/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'adminUidMap', uid));
+    if (snap.exists()) {
+      const data = snap.data() as Omit<AdminUidMapEntry, 'id'>;
+      if (data.status === 'approved' && data.role === 'client_admin') {
+        return {
+          isAdmin: true,
+          role: 'client_admin',
+          uidMap: { id: snap.id, ...data },
+        };
+      }
+    }
+    return { isAdmin: false, role: null, uidMap: null };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function checkIsUserAdmin(
-  _uid: string,
+  uid: string,
   email: string | null | undefined,
   emailVerified: boolean
 ): Promise<boolean> {
-  if (!emailVerified) return false;
-  return Boolean(email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase());
+  const res = await resolveAdminIdentity(uid, email, emailVerified);
+  return res.isAdmin;
 }
 
 export async function checkDeptStaffAccess(
@@ -1811,7 +1864,8 @@ export async function registerStudentAccount(input: {
 
 export async function loginStudentWithPhone(
   phone: string,
-  password: string
+  password: string,
+  options?: { recordActivity?: boolean }
 ): Promise<StudentAccount> {
   const phoneKey = normalizePhoneToKey(phone);
   if (!password || password.length < 1) {
@@ -1843,10 +1897,127 @@ export async function loginStudentWithPhone(
     throw new Error('ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።');
   }
 
+  const nowMs = Date.now();
+  const shouldRecord =
+    options?.recordActivity !== false &&
+    (snapData.status === 'pending' ||
+      snapData.status === 'reviewed' ||
+      snapData.status === 'approved');
+
+  if (shouldRecord) {
+    try {
+      const updatePayload: Record<string, unknown> = {
+        lastLoginAtMs: nowMs,
+        lastActiveAtMs: nowMs,
+        loginCount: increment(1),
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof snapData.firstLoginAtMs !== 'number') {
+        updatePayload.firstLoginAtMs = nowMs;
+      }
+      await updateDoc(doc(db, 'studentAccounts', accountId), updatePayload);
+      try {
+        window.sessionStorage.setItem(`dtkm_stu_visit_${accountId}`, String(nowMs));
+      } catch {
+        // Ignore sessionStorage errors
+      }
+      snapData = {
+        ...snapData,
+        firstLoginAtMs:
+          typeof snapData.firstLoginAtMs === 'number' ? snapData.firstLoginAtMs : nowMs,
+        lastLoginAtMs: nowMs,
+        lastActiveAtMs: nowMs,
+        loginCount: (typeof snapData.loginCount === 'number' ? snapData.loginCount : 0) + 1,
+      };
+    } catch {
+      // Non-critical telemetry write should never block login
+    }
+  }
+
   return {
     id: accountId,
     ...snapData,
   };
+}
+
+export async function recordStudentSessionStart(accountId: string): Promise<void> {
+  if (!accountId || !accountId.startsWith('stu_')) return;
+  const nowMs = Date.now();
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'studentAccounts', accountId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data() as Partial<StudentAccount>;
+      if (
+        data.status !== 'pending' &&
+        data.status !== 'reviewed' &&
+        data.status !== 'approved'
+      ) {
+        return;
+      }
+      const nextCount = (typeof data.loginCount === 'number' ? data.loginCount : 0) + 1;
+      const patch: Record<string, unknown> = {
+        lastLoginAtMs: nowMs,
+        lastActiveAtMs: nowMs,
+        loginCount: nextCount,
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof data.firstLoginAtMs !== 'number') {
+        patch.firstLoginAtMs = nowMs;
+      }
+      tx.update(ref, patch);
+    });
+  } catch {
+    // Non-critical activity write
+  }
+}
+
+export async function flushStudentActiveTime(
+  accountId: string,
+  deltaSeconds: number
+): Promise<void> {
+  if (!accountId || !accountId.startsWith('stu_')) return;
+  const safeDelta = Math.min(3600, Math.round(deltaSeconds));
+  if (!Number.isFinite(safeDelta) || safeDelta <= 0) return;
+  try {
+    await updateDoc(doc(db, 'studentAccounts', accountId), {
+      totalActiveSeconds: increment(safeDelta),
+      lastActiveAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical activity write
+  }
+}
+
+export async function fetchAllStudentAccountsForActivity(
+  maxTotal = 500
+): Promise<StudentAccount[]> {
+  const path = 'studentAccounts';
+  const collected: StudentAccount[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  try {
+    while (collected.length < maxTotal) {
+      const batchSize = Math.min(100, maxTotal - collected.length);
+      const q: Query<DocumentData> = cursor
+        ? query(collection(db, path), orderBy('createdAt', 'desc'), startAfter(cursor), limit(batchSize))
+        : query(collection(db, path), orderBy('createdAt', 'desc'), limit(batchSize));
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        collected.push({
+          id: d.id,
+          ...(d.data() as Omit<StudentAccount, 'id'>),
+        });
+      }
+      cursor = snap.docs[snap.docs.length - 1] ?? null;
+      if (snap.docs.length < batchSize) break;
+    }
+    return collected;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchStudentAccountById(
@@ -3288,6 +3459,36 @@ export async function syncApprovedStudentsToDirectory(
     return synced;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'studentDirectory');
+  }
+}
+
+export async function ensureStudentSelfDirectoryEntry(
+  session: StudentSession
+): Promise<void> {
+  if (!session || session.status !== 'approved' || !/^stu_[0-9]{9,15}$/.test(session.uid)) {
+    return;
+  }
+  const ref = doc(db, 'studentDirectory', session.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) return;
+    const clean = validateStudentDirectoryPayload({
+      studentUid: session.uid,
+      fullName: session.fullName,
+      baptismalName: session.baptismalName,
+      classLevel: normalizeClassLevel(session.ageGroup),
+      studyMode: session.studyMode === 'distance' ? 'distance' : 'regular',
+      department: session.department || 'general',
+      status: 'approved',
+    });
+    await setDoc(ref, {
+      ...clean,
+      updatedByUid: session.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking best-effort directory sync for legacy approved student accounts
   }
 }
 
@@ -7564,7 +7765,7 @@ export async function fetchParentStudentSummary(
   phone: string,
   password: string
 ): Promise<ParentStudentSummary> {
-  const account = await loginStudentWithPhone(phone, password);
+  const account = await loginStudentWithPhone(phone, password, { recordActivity: false });
   if (account.status !== 'approved') {
     if (account.status === 'pending' || account.status === 'reviewed') {
       throw new Error('የተማሪው ምዝገባ ገና በአስተዳደር ግምገማ ላይ ነው። ከጸደቀ በኋላ የወላጅ መከታተያው ይከፈታል።');
@@ -8151,5 +8352,1431 @@ export async function rejectPaymentSubmission(input: {
   }
 }
 
+export const ADMIN_DEVICE_LOCK_DOC_ID = 'primary_super_admin';
+
+export function toAdminPhoneSession(acc: AdminAccount): AdminPhoneSession {
+  return {
+    uid: acc.id,
+    phoneKey: acc.phoneKey,
+    phone: acc.phone,
+    fullName: acc.fullName,
+    baptismalName: acc.baptismalName,
+    role: acc.role || 'super_admin',
+    assignedScope: acc.assignedScope,
+    status: acc.status,
+  };
+}
+
+function mergeDeviceSlotList(
+  existingDevices: AdminDeviceEntry[] | undefined,
+  deviceId: string,
+  label: string,
+  nowIso: string
+): { allowed: boolean; devices: AdminDeviceEntry[] } {
+  const list = Array.isArray(existingDevices)
+    ? existingDevices
+        .filter((d) => d && typeof d.deviceId === 'string' && d.deviceId.length >= 6)
+        .slice(0, MAX_ADMIN_DEVICES)
+    : [];
+  const idx = list.findIndex((d) => d.deviceId === deviceId);
+  if (idx >= 0) {
+    const next = list.map((d, i) =>
+      i === idx
+        ? {
+            deviceId: d.deviceId,
+            label: sanitizeText(label || d.label, 80) || 'Device',
+            registeredAt: d.registeredAt || nowIso,
+            lastSeenAt: nowIso,
+          }
+        : d
+    );
+    return { allowed: true, devices: next };
+  }
+  if (list.length >= MAX_ADMIN_DEVICES) {
+    return { allowed: false, devices: list };
+  }
+  return {
+    allowed: true,
+    devices: [
+      ...list,
+      {
+        deviceId,
+        label: sanitizeText(label, 80) || 'Device',
+        registeredAt: nowIso,
+        lastSeenAt: nowIso,
+      },
+    ],
+  };
+}
+
+export async function checkAdminPhoneExists(phone: string): Promise<{
+  exists: boolean;
+  role?: AdminRole;
+  status?: AdminAccountStatus;
+  fullName?: string;
+}> {
+  const phoneKey = normalizePhoneToKey(phone);
+  const accountId = `adm_${phoneKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'adminAccounts', accountId));
+    if (!snap.exists()) return { exists: false };
+    const data = snap.data() as Omit<AdminAccount, 'id'>;
+    return {
+      exists: true,
+      role: data.role,
+      status: data.status,
+      fullName: data.fullName,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `adminAccounts/${accountId}`);
+  }
+}
+
+export async function registerAdminWithPhone(input: {
+  fullName: string;
+  baptismalName?: string;
+  phone: string;
+  password: string;
+}): Promise<AdminAccount> {
+  const curUser = auth.currentUser;
+  const isSuperAdmin =
+    Boolean(curUser?.emailVerified) &&
+    (curUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  if (!isSuperAdmin) {
+    throw new Error(
+      `ዋና አስተዳዳሪ (Super Admin) በስልክ መመዝገብ የሚችለው በዋናው Google መለያ (${BOOTSTRAPPED_ADMIN_EMAIL}) ብቻ ነው።`
+    );
+  }
+
+  const clean = validateAdminAccountPayload({ ...input, role: 'super_admin' });
+  const accountId = `adm_${clean.phoneKey}`;
+  const path = `adminAccounts/${accountId}`;
+  const passwordSalt = generateRandomSalt();
+  const passwordHash = await hashAdminPassword(passwordSalt, clean.phoneKey, clean.password);
+  const currentDeviceId = getOrCreateDeviceId();
+  const currentLabel = getDeviceLabel();
+  const nowIso = new Date().toISOString();
+
+  const accRef = doc(db, 'adminAccounts', accountId);
+  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
+
+  try {
+    let finalDevices: AdminDeviceEntry[] = [];
+    await runTransaction(db, async (tx) => {
+      const [accSnap, lockSnap] = await Promise.all([tx.get(accRef), tx.get(lockRef)]);
+      if (accSnap.exists()) {
+        throw new Error(
+          'ይህ የስልክ ቁጥር አስቀድሞ በአስተዳዳሪነት ተመዝግቧል። እባክዎ «በስልክ ቁጥር ግባ» በሚለው ይግቡ።'
+        );
+      }
+
+      const lockExists = lockSnap.exists();
+      const existingLockDevices = lockExists
+        ? ((lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [])
+        : [];
+      const merged = mergeDeviceSlotList(
+        existingLockDevices,
+        currentDeviceId,
+        currentLabel,
+        nowIso
+      );
+      if (!merged.allowed) {
+        throw new Error(
+          `ይህ የአስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተመዝግቧል። ከ2 መሣሪያ በላይ መክፈት ወይም መመዝገብ አይቻልም።`
+        );
+      }
+      finalDevices = merged.devices;
+
+      if (lockExists) {
+        tx.update(lockRef, {
+          authorizedDevices: finalDevices,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(lockRef, {
+          ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+          authorizedDevices: finalDevices,
+          maxDevices: MAX_ADMIN_DEVICES,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(accRef, {
+        phoneKey: clean.phoneKey,
+        phone: clean.phone,
+        passwordSalt,
+        passwordHash,
+        fullName: clean.fullName,
+        baptismalName: clean.baptismalName,
+        role: 'super_admin' as AdminRole,
+        status: 'approved' as AdminAccountStatus,
+        ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+        phoneVerified: true,
+        googleUid: curUser?.uid || '',
+        googleEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+        assignedScope: 'all',
+        approvedByUid: curUser?.uid || '',
+        rejectionReason: '',
+        authorizedDevices: finalDevices,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return {
+      id: accountId,
+      phoneKey: clean.phoneKey,
+      phone: clean.phone,
+      passwordSalt,
+      passwordHash,
+      fullName: clean.fullName,
+      baptismalName: clean.baptismalName,
+      role: 'super_admin',
+      status: 'approved',
+      ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+      phoneVerified: true,
+      googleUid: curUser?.uid || '',
+      googleEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+      assignedScope: 'all',
+      authorizedDevices: finalDevices,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('አስቀድሞ') || error.message.includes('ከ2 መሣሪያ'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function registerClientAdminWithPhone(input: {
+  fullName: string;
+  baptismalName?: string;
+  phone: string;
+  password: string;
+  assignedScope?: 'all' | OfficialDepartment;
+  phoneVerified: boolean;
+}): Promise<AdminAccount> {
+  if (!input.phoneVerified) {
+    throw new Error('እባክዎ መጀመሪያ የስልክ ቁጥርዎን በSMS OTP ኮድ ያረጋግጡ።');
+  }
+  const curUser = auth.currentUser;
+  if (!curUser || !curUser.emailVerified || !curUser.email) {
+    throw new Error('እባክዎ መጀመሪያ የClient Admin መለያዎን ከGoogle መለያዎ ጋር ያያይዙ።');
+  }
+  const googleEmail = curUser.email.toLowerCase();
+  if (googleEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error(
+      `«${BOOTSTRAPPED_ADMIN_EMAIL}» የዋና አስተዳዳሪ (Super Admin) መለያ ነው። ለClient አስተዳዳሪ እባክዎ ሌላ የGoogle መለያ ይጠቀሙ።`
+    );
+  }
+
+  const clean = validateAdminAccountPayload({
+    ...input,
+    role: 'client_admin',
+    phoneVerified: true,
+  });
+  const accountId = `adm_${clean.phoneKey}`;
+  const path = `adminAccounts/${accountId}`;
+  const passwordSalt = generateRandomSalt();
+  const passwordHash = await hashAdminPassword(passwordSalt, clean.phoneKey, clean.password);
+  const accRef = doc(db, 'adminAccounts', accountId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const accSnap = await tx.get(accRef);
+      if (accSnap.exists()) {
+        throw new Error('ይህ የስልክ ቁጥር አስቀድሞ በአስተዳዳሪነት ተመዝግቧል። እባክዎ በመግቢያ በኩል ይግቡ።');
+      }
+      tx.set(accRef, {
+        phoneKey: clean.phoneKey,
+        phone: clean.phone,
+        passwordSalt,
+        passwordHash,
+        fullName: clean.fullName,
+        baptismalName: clean.baptismalName,
+        role: 'client_admin' as AdminRole,
+        status: 'pending' as AdminAccountStatus,
+        ownerEmail: googleEmail,
+        phoneVerified: true,
+        googleUid: curUser.uid,
+        googleEmail,
+        assignedScope: clean.assignedScope,
+        approvedByUid: '',
+        rejectionReason: '',
+        authorizedDevices: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return {
+      id: accountId,
+      phoneKey: clean.phoneKey,
+      phone: clean.phone,
+      passwordSalt,
+      passwordHash,
+      fullName: clean.fullName,
+      baptismalName: clean.baptismalName,
+      role: 'client_admin',
+      status: 'pending',
+      ownerEmail: googleEmail,
+      phoneVerified: true,
+      googleUid: curUser.uid,
+      googleEmail,
+      assignedScope: clean.assignedScope,
+      approvedByUid: '',
+      rejectionReason: '',
+      authorizedDevices: [],
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('አስቀድሞ')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function verifyAdminPhoneCredentials(
+  phone: string,
+  password: string,
+  expectedRole?: AdminRole
+): Promise<AdminAccount> {
+  const phoneKey = normalizePhoneToKey(phone);
+  if (!password || password.trim().length < 1) {
+    throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
+  }
+  const accountId = `adm_${phoneKey}`;
+  const path = `adminAccounts/${accountId}`;
+
+  let snapData: Omit<AdminAccount, 'id'> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'adminAccounts', accountId));
+    if (snap.exists()) {
+      snapData = snap.data() as Omit<AdminAccount, 'id'>;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snapData) {
+    throw new Error(
+      'ይህ የስልክ ቁጥር ገና በአስተዳዳሪነት አልተመዘገበም። እባክዎ መጀመሪያ ምዝገባ ይሙሉ።'
+    );
+  }
+
+  if (expectedRole === 'super_admin' && snapData.role === 'client_admin') {
+    throw new Error(
+      'ይህ ስልክ ቁጥር የተመዘገበው እንደ Client አስተዳዳሪ (Client Admin) ነው። እባክዎ «Client አስተዳዳሪ» መግቢያን ይምረጡ።'
+    );
+  }
+  if (expectedRole === 'client_admin' && snapData.role === 'super_admin') {
+    throw new Error(
+      'ይህ ስልክ ቁጥር የዋና አስተዳዳሪ (Super Admin) መለያ ነው። እባክዎ «ዋና አስተዳዳሪ (Super Admin)» መግቢያን ይምረጡ።'
+    );
+  }
+
+  const computedHash = await hashAdminPassword(
+    snapData.passwordSalt,
+    snapData.phoneKey,
+    password.trim()
+  );
+  if (computedHash !== snapData.passwordHash) {
+    throw new Error('ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።');
+  }
+  if (expectedRole === 'client_admin') {
+    return {
+      id: accountId,
+      ...snapData,
+    };
+  }
+  if (snapData.status !== 'approved') {
+    throw new Error('ይህ የአስተዳዳሪ መለያ በጊዜያዊነት ታግዷል ወይም ማጽደቂያ ይጠብቃል።');
+  }
+
+  const currentDeviceId = getOrCreateDeviceId();
+  const existingDevices = Array.isArray(snapData.authorizedDevices)
+    ? snapData.authorizedDevices
+    : [];
+  const alreadyAuthorized = existingDevices.some((d) => d.deviceId === currentDeviceId);
+  if (!alreadyAuthorized && existingDevices.length >= MAX_ADMIN_DEVICES) {
+    throw new Error(
+      `ይህ የአስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተከፍቷል። ከ2 መሣሪያ በላይ መክፈት ወይም መሥራት አይቻልም።`
+    );
+  }
+
+  return {
+    id: accountId,
+    ...snapData,
+  };
+}
+
+export async function ensureClientAdminDeviceSlot(
+  accountId: string
+): Promise<{
+  allowed: boolean;
+  devices: AdminDeviceEntry[];
+  reason?: 'limit_reached' | 'not_approved';
+}> {
+  const curUser = auth.currentUser;
+  if (!curUser || !curUser.emailVerified || !accountId.startsWith('adm_')) {
+    return { allowed: false, devices: [] };
+  }
+  const deviceId = getOrCreateDeviceId();
+  const deviceLabel = getDeviceLabel();
+  const nowIso = new Date().toISOString();
+  const accRef = doc(db, 'adminAccounts', accountId);
+
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(accRef);
+    if (!snap.exists()) {
+      return { allowed: false, devices: [], reason: 'not_approved' as const };
+    }
+    const data = snap.data() as Omit<AdminAccount, 'id'>;
+    if (data.role !== 'client_admin' || data.status !== 'approved' || data.googleUid !== curUser.uid) {
+      return { allowed: false, devices: [], reason: 'not_approved' as const };
+    }
+
+    const existing = Array.isArray(data.authorizedDevices) ? data.authorizedDevices : [];
+    const merged = mergeDeviceSlotList(existing, deviceId, deviceLabel, nowIso);
+    if (!merged.allowed) {
+      return {
+        allowed: false,
+        devices: merged.devices,
+        reason: 'limit_reached' as const,
+      };
+    }
+
+    tx.update(accRef, {
+      authorizedDevices: merged.devices,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      allowed: true,
+      devices: merged.devices,
+    };
+  });
+}
+
+export async function removeClientAdminDeviceSlot(
+  accountId: string,
+  deviceIdToRemove?: string
+): Promise<void> {
+  const targetDeviceId = deviceIdToRemove || getOrCreateDeviceId();
+  const accRef = doc(db, 'adminAccounts', accountId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(accRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Omit<AdminAccount, 'id'>;
+      const curDevices = Array.isArray(data.authorizedDevices) ? data.authorizedDevices : [];
+      const nextDevices = curDevices
+        .filter((d) => d.deviceId !== targetDeviceId)
+        .slice(0, MAX_ADMIN_DEVICES);
+      if (curDevices.length !== nextDevices.length) {
+        tx.update(accRef, {
+          authorizedDevices: nextDevices,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${accountId}`);
+  }
+}
+
+export async function approveClientAdminAccount(account: AdminAccount): Promise<void> {
+  const superAdminUid = auth.currentUser?.uid || '';
+  if (!account.googleUid) {
+    throw new Error('ይህ Client Admin ከGoogle መለያ ጋር ስላልተያያዘ ማጽደቅ አይቻልም።');
+  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'adminAccounts', account.id), {
+    status: 'approved' as AdminAccountStatus,
+    approvedByUid: superAdminUid,
+    rejectionReason: '',
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'adminUidMap', account.googleUid), {
+    accountId: account.id,
+    phoneKey: account.phoneKey,
+    fullName: account.fullName,
+    role: 'client_admin',
+    status: 'approved' as AdminAccountStatus,
+    assignedScope: account.assignedScope || 'all',
+    approvedByUid: superAdminUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
+  }
+}
+
+export async function rejectClientAdminAccount(
+  account: AdminAccount,
+  reason = ''
+): Promise<void> {
+  const cleanReason = sanitizeText(reason, 300) || 'በዋና አስተዳዳሪ አልጸደቀም።';
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'adminAccounts', account.id), {
+    status: 'rejected' as AdminAccountStatus,
+    rejectionReason: cleanReason,
+    updatedAt: serverTimestamp(),
+  });
+  if (account.googleUid) {
+    batch.delete(doc(db, 'adminUidMap', account.googleUid));
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
+  }
+}
+
+export async function setClientAdminAccountStatus(
+  account: AdminAccount,
+  nextStatus: 'approved' | 'disabled'
+): Promise<void> {
+  if (nextStatus === 'approved') {
+    await approveClientAdminAccount(account);
+    return;
+  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'adminAccounts', account.id), {
+    status: 'disabled' as AdminAccountStatus,
+    updatedAt: serverTimestamp(),
+  });
+  if (account.googleUid) {
+    batch.delete(doc(db, 'adminUidMap', account.googleUid));
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
+  }
+}
+
+export function subscribeAdminAccountById(
+  accountId: string,
+  onData: (account: AdminAccount | null) => void,
+  onError?: (err: Error) => void
+) {
+  const path = `adminAccounts/${accountId}`;
+  return onSnapshot(
+    doc(db, 'adminAccounts', accountId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data() as Omit<AdminAccount, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function ensureAdminDeviceSlot(
+  phoneAccountId?: string | null
+): Promise<{
+  allowed: boolean;
+  devices: AdminDeviceEntry[];
+  reason?: 'limit_reached';
+}> {
+  const curUser = auth.currentUser;
+  const isSuperAdmin =
+    Boolean(curUser?.emailVerified) &&
+    (curUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  if (!isSuperAdmin) {
+    return { allowed: false, devices: [] };
+  }
+
+  const deviceId = getOrCreateDeviceId();
+  const deviceLabel = getDeviceLabel();
+  const nowIso = new Date().toISOString();
+  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
+  const phoneRef =
+    phoneAccountId && phoneAccountId.startsWith('adm_')
+      ? doc(db, 'adminAccounts', phoneAccountId)
+      : null;
+
+  return runTransaction(db, async (tx) => {
+    const lockSnap = await tx.get(lockRef);
+    const phoneSnap = phoneRef ? await tx.get(phoneRef) : null;
+
+    const lockExists = lockSnap.exists();
+    const existingLockDevices = lockExists
+      ? ((lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [])
+      : [];
+
+    const merged = mergeDeviceSlotList(existingLockDevices, deviceId, deviceLabel, nowIso);
+    if (!merged.allowed) {
+      return {
+        allowed: false,
+        devices: merged.devices,
+        reason: 'limit_reached' as const,
+      };
+    }
+
+    if (lockExists) {
+      tx.update(lockRef, {
+        authorizedDevices: merged.devices,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(lockRef, {
+        ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+        authorizedDevices: merged.devices,
+        maxDevices: MAX_ADMIN_DEVICES,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (phoneRef && phoneSnap && phoneSnap.exists() && (phoneSnap.data() as Omit<AdminAccount, 'id'>).role === 'super_admin') {
+      tx.update(phoneRef, {
+        authorizedDevices: merged.devices,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return {
+      allowed: true,
+      devices: merged.devices,
+    };
+  });
+}
+
+export async function removeAdminDeviceSlot(
+  deviceIdToRemove?: string,
+  phoneAccounts?: AdminAccount[]
+): Promise<void> {
+  const targetDeviceId = deviceIdToRemove || getOrCreateDeviceId();
+  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const lockSnap = await tx.get(lockRef);
+      let nextDevices: AdminDeviceEntry[] = [];
+      if (lockSnap.exists()) {
+        const curDevices =
+          (lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [];
+        const hasTarget = curDevices.some((d) => d.deviceId === targetDeviceId);
+        nextDevices = curDevices
+          .filter((d) => d.deviceId !== targetDeviceId)
+          .slice(0, MAX_ADMIN_DEVICES);
+        if (hasTarget) {
+          tx.update(lockRef, {
+            authorizedDevices: nextDevices,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (Array.isArray(phoneAccounts) && phoneAccounts.length > 0) {
+        for (const acc of phoneAccounts) {
+          if (acc.role !== 'super_admin') continue;
+          const curAccDevices = acc.authorizedDevices ?? [];
+          if (!curAccDevices.some((d) => d.deviceId === targetDeviceId) && !lockSnap.exists()) {
+            continue;
+          }
+          const accRef = doc(db, 'adminAccounts', acc.id);
+          const accDevices = lockSnap.exists()
+            ? nextDevices
+            : curAccDevices
+                .filter((d) => d.deviceId !== targetDeviceId)
+                .slice(0, MAX_ADMIN_DEVICES);
+          if (
+            curAccDevices.some((d) => d.deviceId === targetDeviceId) ||
+            curAccDevices.length !== accDevices.length
+          ) {
+            tx.update(accRef, {
+              authorizedDevices: accDevices,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminDeviceLocks/${ADMIN_DEVICE_LOCK_DOC_ID}`);
+  }
+}
+
+export function subscribeAdminDeviceLock(
+  onData: (lock: AdminDeviceLock | null) => void,
+  onError?: (err: Error) => void
+) {
+  const path = `adminDeviceLocks/${ADMIN_DEVICE_LOCK_DOC_ID}`;
+  return onSnapshot(
+    doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data() as Omit<AdminDeviceLock, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export function subscribeAllAdminAccounts(
+  onData: (items: AdminAccount[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'adminAccounts';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: AdminAccount[] = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<AdminAccount, 'id'>),
+      }));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function adminResetAdminPhonePassword(
+  accountId: string,
+  newPassword: string
+): Promise<void> {
+  const cleanPass = (newPassword || '').trim();
+  if (cleanPass.length < 4 || cleanPass.length > 64) {
+    throw new Error('አዲሱ የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+  }
+  const path = `adminAccounts/${accountId}`;
+  try {
+    const accRef = doc(db, 'adminAccounts', accountId);
+    const snap = await getDoc(accRef);
+    if (!snap.exists()) {
+      throw new Error('የአስተዳዳሪው የስልክ መለያ አልተገኘም።');
+    }
+    const acc = snap.data() as Omit<AdminAccount, 'id'>;
+    const passwordSalt = generateRandomSalt();
+    const passwordHash = await hashAdminPassword(passwordSalt, acc.phoneKey, cleanPass);
+    await updateDoc(accRef, {
+      passwordSalt,
+      passwordHash,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeAdminPhoneAccount(
+  accountId: string,
+  googleUid?: string
+): Promise<void> {
+  const path = `adminAccounts/${accountId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'adminAccounts', accountId));
+    if (googleUid) {
+      batch.delete(doc(db, 'adminUidMap', googleUid));
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ============================================================================
+// STUDENT-TO-STUDENT REAL-TIME GROUP & INDIVIDUAL CHAT
+// ============================================================================
+
+export const BUILT_IN_STUDENT_CHAT_ROOMS: Array<{
+  id: string;
+  title: string;
+  description: string;
+  classScope: 'all' | ClassLevelKey;
+}> = [
+  {
+    id: 'grp_all_students',
+    title: 'የሁሉም ተማሪዎች የጋራ ቡድን',
+    description: 'የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት የሁሉም ተማሪዎች መንፈሳዊ ውይይትና መረዳጃ መድረክ',
+    classScope: 'all',
+  },
+  {
+    id: 'grp_class_kedamay',
+    title: 'የቀዳማይ ክፍል ተማሪዎች ቡድን',
+    description: 'ለቀዳማይ ክፍል ተማሪዎች የትምህርት ውይይትና መረጃ መለዋወጫ ቡድን',
+    classScope: 'kedamay',
+  },
+  {
+    id: 'grp_class_kaelay',
+    title: 'የካዕላይ ክፍል ተማሪዎች ቡድን',
+    description: 'ለካዕላይ ክፍል ተማሪዎች የትምህርት ውይይትና መረጃ መለዋወጫ ቡድን',
+    classScope: 'kaelay',
+  },
+  {
+    id: 'grp_class_salsay',
+    title: 'የሣልሳይ ክፍል ተማሪዎች ቡድን',
+    description: 'ለሣልሳይ ክፍል ተማሪዎች የትምህርት ውይይትና መረጃ መለዋወጫ ቡድን',
+    classScope: 'salsay',
+  },
+  {
+    id: 'grp_class_rabay',
+    title: 'የራብዓይ ክፍል ተማሪዎች ቡድን',
+    description: 'ለራብዓይ ክፍል ተማሪዎች የትምህርት ውይይትና መረጃ መለዋወጫ ቡድን',
+    classScope: 'rabay',
+  },
+];
+
+function buildVirtualDefaultChatRoom(def: (typeof BUILT_IN_STUDENT_CHAT_ROOMS)[number]): StudentChatRoom {
+  return {
+    id: def.id,
+    roomType: 'group',
+    title: def.title,
+    description: def.description,
+    classScope: def.classScope,
+    isOpenToClass: true,
+    member1Uid: '',
+    member2Uid: '',
+    participantUids: [],
+    participantNames: {},
+    createdByUid: 'system',
+    createdByName: 'ሰንበት ት/ቤት',
+    lastMessageText: '',
+    lastMessageSenderUid: '',
+    lastMessageSenderName: '',
+    lastMessageAtMs: 0,
+    messageCount: 0,
+  };
+}
+
+export function subscribeStudentGroupRooms(
+  studentUid: string,
+  studentClassLevel: ClassLevelKey,
+  onData: (rooms: StudentChatRoom[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 80
+) {
+  const path = 'studentChatRooms';
+  const q = query(
+    collection(db, path),
+    where('roomType', '==', 'group'),
+    limit(maxDocs)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const byId = new Map<string, StudentChatRoom>();
+      for (const def of BUILT_IN_STUDENT_CHAT_ROOMS) {
+        if (def.classScope === 'all' || def.classScope === studentClassLevel) {
+          byId.set(def.id, buildVirtualDefaultChatRoom(def));
+        }
+      }
+      for (const d of snapshot.docs) {
+        const room: StudentChatRoom = {
+          id: d.id,
+          ...(d.data() as Omit<StudentChatRoom, 'id'>),
+        };
+        const isAllowedOpen =
+          room.isOpenToClass &&
+          (room.classScope === 'all' || room.classScope === studentClassLevel);
+        const isMember =
+          room.createdByUid === studentUid ||
+          (Array.isArray(room.participantUids) && room.participantUids.includes(studentUid));
+        if (isAllowedOpen || isMember) {
+          byId.set(room.id, room);
+        }
+      }
+      const rooms = Array.from(byId.values()).sort((a, b) => {
+        const diff = (b.lastMessageAtMs || 0) - (a.lastMessageAtMs || 0);
+        if (diff !== 0) return diff;
+        if (a.id === `grp_class_${studentClassLevel}`) return -1;
+        if (b.id === `grp_class_${studentClassLevel}`) return 1;
+        if (a.id === 'grp_all_students') return -1;
+        if (b.id === 'grp_all_students') return 1;
+        return a.title.localeCompare(b.title);
+      });
+      onData(rooms);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export function subscribeStudentDirectRooms(
+  studentUid: string,
+  onData: (rooms: StudentChatRoom[]) => void,
+  onError?: (err: Error) => void
+) {
+  if (!/^stu_[0-9]{9,15}$/.test(studentUid)) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'studentChatRooms';
+  const map1 = new Map<string, StudentChatRoom>();
+  const map2 = new Map<string, StudentChatRoom>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, StudentChatRoom>([...map1, ...map2]);
+    const list = Array.from(merged.values()).sort((a, b) => {
+      const diff = (b.lastMessageAtMs || 0) - (a.lastMessageAtMs || 0);
+      if (diff !== 0) return diff;
+      return getMillis(b.updatedAt) - getMillis(a.updatedAt);
+    });
+    onData(list);
+  };
+
+  const q1 = query(collection(db, path), where('member1Uid', '==', studentUid), limit(50));
+  const q2 = query(collection(db, path), where('member2Uid', '==', studentUid), limit(50));
+
+  const unsub1 = onSnapshot(
+    q1,
+    (snapshot) => {
+      map1.clear();
+      snapshot.docs.forEach((d) => {
+        map1.set(d.id, { id: d.id, ...(d.data() as Omit<StudentChatRoom, 'id'>) });
+      });
+      emitMerged();
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+
+  const unsub2 = onSnapshot(
+    q2,
+    (snapshot) => {
+      map2.clear();
+      snapshot.docs.forEach((d) => {
+        map2.set(d.id, { id: d.id, ...(d.data() as Omit<StudentChatRoom, 'id'>) });
+      });
+      emitMerged();
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+
+  return () => {
+    unsub1();
+    unsub2();
+  };
+}
+
+export function subscribeStudentChatMessages(
+  roomId: string,
+  onData: (messages: StudentChatMessage[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 600
+) {
+  if (!roomId || !isValidIdString(roomId)) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'studentChatMessages';
+  const q = query(
+    collection(db, path),
+    where('roomId', '==', roomId),
+    limit(maxDocs)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StudentChatMessage[] = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentChatMessage, 'id'>),
+        }))
+        .sort((a, b) => {
+          const getOrderMs = (m: StudentChatMessage) => {
+            const ms = getMillis(m.createdAt);
+            if (ms > 0) return ms;
+            const match = /^msg_([0-9]{10,15})_/.exec(m.id);
+            return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+          };
+          const timeDiff = getOrderMs(a) - getOrderMs(b);
+          if (timeDiff !== 0) return timeDiff;
+          return a.id.localeCompare(b.id);
+        });
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function createStudentGroupChatRoom(input: {
+  title: string;
+  description?: string;
+  classScope: 'all' | ClassLevelKey;
+  isOpenToClass: boolean;
+  participantUids: string[];
+  participantNames: Record<string, string>;
+  creator: StudentSession;
+}): Promise<StudentChatRoom> {
+  const uidSet = Array.from(new Set([input.creator.uid, ...(input.participantUids || [])]));
+  const namesMap: Record<string, string> = {
+    ...(input.participantNames || {}),
+    [input.creator.uid]: input.creator.fullName,
+  };
+  const clean = validateStudentChatRoomPayload({
+    roomType: 'group',
+    title: input.title,
+    description: input.description || '',
+    classScope: input.classScope,
+    isOpenToClass: input.isOpenToClass,
+    participantUids: uidSet,
+    participantNames: namesMap,
+    createdByUid: input.creator.uid,
+    createdByName: input.creator.fullName,
+  });
+
+  const rand = Math.random().toString(36).slice(2, 7);
+  const roomId = `grp_c_${Date.now()}_${rand}`;
+  const path = `studentChatRooms/${roomId}`;
+
+  const docData = {
+    ...clean,
+    lastMessageText: '',
+    lastMessageSenderUid: '',
+    lastMessageSenderName: '',
+    lastMessageAtMs: Date.now(),
+    messageCount: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'studentChatRooms', roomId), docData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: roomId,
+    ...clean,
+    lastMessageText: '',
+    lastMessageSenderUid: '',
+    lastMessageSenderName: '',
+    lastMessageAtMs: docData.lastMessageAtMs,
+    messageCount: 0,
+  };
+}
+
+export async function openOrCreateDirectStudentChatRoom(
+  me: StudentSession,
+  peer: StudentDirectoryEntry
+): Promise<StudentChatRoom> {
+  const roomId = buildDirectChatRoomId(me.uid, peer.studentUid);
+  const path = `studentChatRooms/${roomId}`;
+  const roomRef = doc(db, 'studentChatRooms', roomId);
+
+  try {
+    const existing = await getDoc(roomRef);
+    if (existing.exists()) {
+      return {
+        id: existing.id,
+        ...(existing.data() as Omit<StudentChatRoom, 'id'>),
+      };
+    }
+
+    const clean = validateStudentChatRoomPayload({
+      roomType: 'direct',
+      title: `${me.fullName} · ${peer.fullName}`,
+      description: 'የሁለት ተማሪዎች የግል ውይይት',
+      classScope: 'all',
+      isOpenToClass: false,
+      member1Uid: me.uid,
+      member2Uid: peer.studentUid,
+      participantUids: [me.uid, peer.studentUid],
+      participantNames: {
+        [me.uid]: me.fullName,
+        [peer.studentUid]: peer.fullName,
+      },
+      createdByUid: me.uid,
+      createdByName: me.fullName,
+    });
+
+    const nowMs = Date.now();
+    await setDoc(roomRef, {
+      ...clean,
+      lastMessageText: '',
+      lastMessageSenderUid: '',
+      lastMessageSenderName: '',
+      lastMessageAtMs: nowMs,
+      messageCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id: roomId,
+      ...clean,
+      lastMessageText: '',
+      lastMessageSenderUid: '',
+      lastMessageSenderName: '',
+      lastMessageAtMs: nowMs,
+      messageCount: 0,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function sendStudentChatMessage(input: {
+  room: StudentChatRoom;
+  sender: StudentSession;
+  text: string;
+  replyTo?: StudentChatMessage | null;
+  forwardedFromName?: string;
+}): Promise<void> {
+  const senderClass = normalizeClassLevel(input.sender.ageGroup);
+  const recipientUid =
+    input.room.roomType === 'direct'
+      ? input.room.member1Uid === input.sender.uid
+        ? input.room.member2Uid
+        : input.room.member1Uid
+      : '';
+
+  const cleanMsg = validateStudentChatMessagePayload({
+    roomId: input.room.id,
+    roomType: input.room.roomType,
+    senderUid: input.sender.uid,
+    senderName: input.sender.fullName,
+    senderBaptismalName: input.sender.baptismalName,
+    senderClassLevel: senderClass,
+    recipientUid,
+    text: input.text,
+    replyToId: input.replyTo?.id || '',
+    replyToSenderName: input.replyTo?.senderName || '',
+    replyToSnippet: input.replyTo?.text || '',
+    forwardedFromName: input.forwardedFromName || '',
+  });
+
+  const rand = Math.random().toString(36).slice(2, 8);
+  const msgId = `msg_${String(Date.now()).padStart(13, '0')}_${rand}`;
+  const roomRef = doc(db, 'studentChatRooms', input.room.id);
+  const msgRef = doc(db, 'studentChatMessages', msgId);
+  const previewText = sanitizeText(cleanMsg.text.replace(/\s+/g, ' '), 180) || cleanMsg.text.slice(0, 180);
+  const nowMs = Date.now();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const roomSnap = await tx.get(roomRef);
+      if (!roomSnap.exists()) {
+        const cleanRoom = validateStudentChatRoomPayload({
+          roomType: input.room.roomType,
+          title: input.room.title,
+          description: input.room.description,
+          classScope: input.room.classScope,
+          isOpenToClass: input.room.isOpenToClass,
+          member1Uid: input.room.member1Uid,
+          member2Uid: input.room.member2Uid,
+          participantUids:
+            input.room.roomType === 'direct'
+              ? [input.room.member1Uid, input.room.member2Uid]
+              : [input.sender.uid],
+          participantNames:
+            input.room.roomType === 'direct'
+              ? input.room.participantNames
+              : { [input.sender.uid]: input.sender.fullName },
+          createdByUid: input.sender.uid,
+          createdByName: input.sender.fullName,
+        });
+        tx.set(roomRef, {
+          ...cleanRoom,
+          lastMessageText: previewText,
+          lastMessageSenderUid: cleanMsg.senderUid,
+          lastMessageSenderName: cleanMsg.senderName,
+          lastMessageAtMs: nowMs,
+          messageCount: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const prev = roomSnap.data() as Omit<StudentChatRoom, 'id'>;
+        tx.update(roomRef, {
+          lastMessageText: previewText,
+          lastMessageSenderUid: cleanMsg.senderUid,
+          lastMessageSenderName: cleanMsg.senderName,
+          lastMessageAtMs: nowMs,
+          messageCount: Math.max(0, Number(prev.messageCount || 0)) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(msgRef, {
+        ...cleanMsg,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `studentChatMessages/${msgId}`);
+  }
+}
+
+export async function editStudentChatMessage(input: {
+  messageId: string;
+  roomId: string;
+  text: string;
+  isLatestRoomMessage?: boolean;
+  senderUid?: string;
+  senderName?: string;
+}): Promise<void> {
+  const cleanText = (input.text || '').trim().replace(/\r\n/g, '\n').slice(0, 1500);
+  if (!cleanText) {
+    throw new Error('እባክዎ የሚስተካከለውን መልዕክት ይጻፉ።');
+  }
+  const path = `studentChatMessages/${input.messageId}`;
+  try {
+    await updateDoc(doc(db, 'studentChatMessages', input.messageId), {
+      text: cleanText,
+      editedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+    if (input.isLatestRoomMessage && input.roomId && input.senderUid && input.senderName) {
+      const preview = sanitizeText(cleanText.replace(/\s+/g, ' '), 180) || cleanText.slice(0, 180);
+      await updateDoc(doc(db, 'studentChatRooms', input.roomId), {
+        lastMessageText: preview,
+        lastMessageSenderUid: input.senderUid,
+        lastMessageSenderName: sanitizeText(input.senderName, 120) || 'ተማሪ',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleStudentChatReaction(input: {
+  messageId: string;
+  emoji: string;
+  studentUid: string;
+}): Promise<void> {
+  if (!/^stu_[0-9]{9,15}$/.test(input.studentUid)) return;
+  const emoji = (input.emoji || '').trim().slice(0, 8);
+  if (!emoji) return;
+  const path = `studentChatMessages/${input.messageId}`;
+  const msgRef = doc(db, 'studentChatMessages', input.messageId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(msgRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Omit<StudentChatMessage, 'id'>;
+      const prevMap: Record<string, string[]> =
+        data.reactions && typeof data.reactions === 'object' ? { ...data.reactions } : {};
+      const currentList = Array.isArray(prevMap[emoji]) ? [...prevMap[emoji]] : [];
+      const exists = currentList.includes(input.studentUid);
+      const nextList = exists
+        ? currentList.filter((u) => u !== input.studentUid)
+        : Array.from(new Set([...currentList, input.studentUid])).slice(0, 120);
+      if (nextList.length === 0) {
+        delete prevMap[emoji];
+      } else if (Object.keys(prevMap).length < 10 || emoji in prevMap) {
+        prevMap[emoji] = nextList;
+      }
+      tx.update(msgRef, {
+        reactions: prevMap,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function pinStudentChatMessage(input: {
+  roomId: string;
+  message: StudentChatMessage | null;
+}): Promise<void> {
+  const path = `studentChatRooms/${input.roomId}`;
+  try {
+    if (!input.message) {
+      await updateDoc(doc(db, 'studentChatRooms', input.roomId), {
+        pinnedMessageId: '',
+        pinnedMessageText: '',
+        pinnedMessageSenderName: '',
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+    const snippet =
+      sanitizeText(input.message.text.replace(/\s+/g, ' '), 180) ||
+      input.message.text.slice(0, 180);
+    await updateDoc(doc(db, 'studentChatRooms', input.roomId), {
+      pinnedMessageId: input.message.id,
+      pinnedMessageText: snippet,
+      pinnedMessageSenderName: sanitizeText(input.message.senderName, 120) || 'ተማሪ',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStudentChatMessage(
+  messageId: string,
+  roomSync?: {
+    roomId: string;
+    isLatestRoomMessage: boolean;
+    previousMessage: StudentChatMessage | null;
+    wasPinned: boolean;
+  }
+): Promise<void> {
+  const path = `studentChatMessages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'studentChatMessages', messageId));
+    if (roomSync?.roomId && roomSync.isLatestRoomMessage) {
+      const prev = roomSync.previousMessage;
+      const preview = prev
+        ? sanitizeText(prev.text.replace(/\s+/g, ' '), 180) || prev.text.slice(0, 180)
+        : '';
+      await updateDoc(doc(db, 'studentChatRooms', roomSync.roomId), {
+        lastMessageText: preview,
+        lastMessageSenderUid: prev ? prev.senderUid : '',
+        lastMessageSenderName: prev ? prev.senderName : '',
+        lastMessageAtMs: prev ? getMillis(prev.createdAt) || Date.now() : 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (roomSync?.roomId && roomSync.wasPinned) {
+      await updateDoc(doc(db, 'studentChatRooms', roomSync.roomId), {
+        pinnedMessageId: '',
+        pinnedMessageText: '',
+        pinnedMessageSenderName: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function leaveStudentChatGroup(input: {
+  room: StudentChatRoom;
+  studentUid: string;
+}): Promise<void> {
+  const path = `studentChatRooms/${input.room.id}`;
+  const nextUids = (input.room.participantUids || []).filter((u) => u !== input.studentUid);
+  const nextNames: Record<string, string> = { ...(input.room.participantNames || {}) };
+  delete nextNames[input.studentUid];
+  try {
+    await updateDoc(doc(db, 'studentChatRooms', input.room.id), {
+      participantUids: nextUids,
+      participantNames: nextNames,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStudentChatGroup(roomId: string): Promise<void> {
+  const path = `studentChatRooms/${roomId}`;
+  try {
+    await deleteDoc(doc(db, 'studentChatRooms', roomId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateStudentChatGroupMembers(input: {
+  roomId: string;
+  participantUids: string[];
+  participantNames: Record<string, string>;
+  title?: string;
+  description?: string;
+}): Promise<void> {
+  const path = `studentChatRooms/${input.roomId}`;
+  const cleanUids = Array.from(
+    new Set(
+      input.participantUids
+        .map((u) => sanitizeText(u, 64))
+        .filter((u) => /^stu_[0-9]{9,15}$/.test(u))
+    )
+  ).slice(0, 50);
+  const cleanNames: Record<string, string> = {};
+  for (const uid of cleanUids) {
+    const raw = sanitizeText(input.participantNames?.[uid] || '', 120);
+    if (raw) cleanNames[uid] = raw;
+  }
+  const updates: Record<string, unknown> = {
+    participantUids: cleanUids,
+    participantNames: cleanNames,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof input.title === 'string' && sanitizeText(input.title, 120).length >= 2) {
+    updates.title = sanitizeText(input.title, 120);
+  }
+  if (typeof input.description === 'string') {
+    updates.description = sanitizeText(input.description, 240);
+  }
+  try {
+    await updateDoc(doc(db, 'studentChatRooms', input.roomId), updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
 
 

@@ -3396,5 +3396,232 @@ export function validatePaymentSubmissionPayload(input: {
   };
 }
 
+export async function hashAdminPassword(
+  salt: string,
+  phoneKey: string,
+  password: string
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(`dtkm-admin-v1:${salt}:${phoneKey}:${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
+export function validateAdminAccountPayload(input: {
+  phone: string;
+  password: string;
+  fullName: string;
+  baptismalName?: string;
+  role?: 'super_admin' | 'client_admin';
+  assignedScope?: string;
+  phoneVerified?: boolean;
+}) {
+  const phoneKey = normalizePhoneToKey(input.phone);
+  const phone = sanitizeText(input.phone.trim() || phoneKey, 24);
+  if (phone.length < 9) {
+    throw new Error('እባክዎ ትክክለኛ የስልክ ቁጥር ያስገቡ (ለምሳሌ፡ 0912345678)።');
+  }
+  const password = (input.password || '').trim();
+  if (password.length < 4 || password.length > 64) {
+    throw new Error('የአስተዳዳሪ የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+  }
+  const fullName = sanitizeText(input.fullName, 120);
+  if (fullName.length < 2) {
+    throw new Error('እባክዎ ሙሉ ስምዎን ያስገቡ።');
+  }
+  const baptismalName = sanitizeText(input.baptismalName || '', 100);
+  const role: 'super_admin' | 'client_admin' =
+    input.role === 'client_admin' ? 'client_admin' : 'super_admin';
+  const validScopes = new Set([
+    'all',
+    'education_training',
+    'mezmur_arts',
+    'hr_admin',
+    'program_gubae',
+    'finance_property',
+    'info_relations',
+    'planning_dev',
+  ]);
+  const assignedScope = validScopes.has(input.assignedScope || '')
+    ? (input.assignedScope as
+        | 'all'
+        | 'education_training'
+        | 'mezmur_arts'
+        | 'hr_admin'
+        | 'program_gubae'
+        | 'finance_property'
+        | 'info_relations'
+        | 'planning_dev')
+    : 'all';
+  return {
+    phoneKey,
+    phone,
+    password,
+    fullName,
+    baptismalName,
+    role,
+    assignedScope,
+    phoneVerified: Boolean(input.phoneVerified),
+  };
+}
+
+export function buildDirectChatRoomId(uidA: string, uidB: string): string {
+  const a = sanitizeText(uidA, 64);
+  const b = sanitizeText(uidB, 64);
+  if (!/^stu_[0-9]{9,15}$/.test(a) || !/^stu_[0-9]{9,15}$/.test(b) || a === b) {
+    throw new Error('የግል ውይይት ለመጀመር ሁለት የተለያዩ ተማሪዎች መመረጥ አለባቸው።');
+  }
+  const [m1, m2] = a < b ? [a, b] : [b, a];
+  return `dm_${m1}_${m2}`;
+}
+
+export function validateStudentChatRoomPayload(input: {
+  roomType: 'group' | 'direct';
+  title: string;
+  description?: string;
+  classScope?: 'all' | ClassLevelKey;
+  isOpenToClass?: boolean;
+  member1Uid?: string;
+  member2Uid?: string;
+  participantUids?: string[];
+  participantNames?: Record<string, string>;
+  createdByUid: string;
+  createdByName: string;
+}) {
+  const roomType: 'group' | 'direct' = input.roomType === 'direct' ? 'direct' : 'group';
+  const title = sanitizeText(input.title, 120);
+  if (title.length < 2) {
+    throw new Error('የውይይት ቡድን ስም ቢያንስ 2 ፊደላት መሆን አለበት።');
+  }
+  const description = sanitizeText(input.description || '', 240);
+  const validClassLevels = new Set<string>([
+    'all',
+    'kedamay',
+    'kaelay',
+    'salsay',
+    'rabay',
+    'children',
+    'youth',
+    'adult',
+  ]);
+  const classScope = validClassLevels.has(input.classScope || '')
+    ? (input.classScope as 'all' | ClassLevelKey)
+    : 'all';
+  const isOpenToClass = roomType === 'direct' ? false : Boolean(input.isOpenToClass);
+
+  const cleanUids = Array.from(
+    new Set(
+      (Array.isArray(input.participantUids) ? input.participantUids : [])
+        .map((u) => sanitizeText(u, 64))
+        .filter((u) => /^stu_[0-9]{9,15}$/.test(u))
+    )
+  ).slice(0, 50);
+
+  const cleanNames: Record<string, string> = {};
+  if (input.participantNames && typeof input.participantNames === 'object') {
+    for (const [uid, name] of Object.entries(input.participantNames).slice(0, 50)) {
+      if (!/^stu_[0-9]{9,15}$/.test(uid)) continue;
+      const safeName = sanitizeText(name, 120);
+      if (safeName) {
+        cleanNames[uid] = safeName;
+      }
+    }
+  }
+
+  let member1Uid = '';
+  let member2Uid = '';
+  if (roomType === 'direct') {
+    const raw1 = sanitizeText(input.member1Uid || '', 64);
+    const raw2 = sanitizeText(input.member2Uid || '', 64);
+    if (!/^stu_[0-9]{9,15}$/.test(raw1) || !/^stu_[0-9]{9,15}$/.test(raw2) || raw1 === raw2) {
+      throw new Error('ትክክለኛ የሁለት ተማሪዎች መለያ ያስፈልጋል።');
+    }
+    if (raw1 < raw2) {
+      member1Uid = raw1;
+      member2Uid = raw2;
+    } else {
+      member1Uid = raw2;
+      member2Uid = raw1;
+    }
+  }
+
+  const createdByUid = sanitizeText(input.createdByUid, 128);
+  if (!isValidIdString(createdByUid)) {
+    throw new Error('ትክክለኛ የፈጣሪ መለያ ያስፈልጋል።');
+  }
+  const createdByName = sanitizeText(input.createdByName, 120) || 'ተማሪ';
+
+  return {
+    roomType,
+    title,
+    description,
+    classScope,
+    isOpenToClass,
+    member1Uid,
+    member2Uid,
+    participantUids: roomType === 'direct' ? [member1Uid, member2Uid] : cleanUids,
+    participantNames: cleanNames,
+    createdByUid,
+    createdByName,
+  };
+}
+
+export function validateStudentChatMessagePayload(input: {
+  roomId: string;
+  roomType: 'group' | 'direct';
+  senderUid: string;
+  senderName: string;
+  senderBaptismalName?: string;
+  senderClassLevel: ClassLevelKey;
+  recipientUid?: string;
+  text: string;
+  replyToId?: string;
+  replyToSenderName?: string;
+  replyToSnippet?: string;
+  forwardedFromName?: string;
+}) {
+  const roomId = sanitizeText(input.roomId, 128);
+  if (!isValidIdString(roomId)) {
+    throw new Error('ትክክለኛ የውይይት ክፍል መለያ ያስፈልጋል።');
+  }
+  const roomType: 'group' | 'direct' = input.roomType === 'direct' ? 'direct' : 'group';
+  const senderUid = sanitizeText(input.senderUid, 64);
+  if (!/^stu_[0-9]{9,15}$/.test(senderUid)) {
+    throw new Error('መልዕክት ለመላክ የጸደቀ የተማሪ መለያ ያስፈልጋል።');
+  }
+  const senderName = sanitizeText(input.senderName, 120);
+  if (senderName.length < 2) {
+    throw new Error('የላኪ ስም መሞላት አለበት።');
+  }
+  const senderBaptismalName = sanitizeText(input.senderBaptismalName || '', 100);
+  const recipientUid = roomType === 'direct' ? sanitizeText(input.recipientUid || '', 64) : '';
+  if (roomType === 'direct' && (!/^stu_[0-9]{9,15}$/.test(recipientUid) || recipientUid === senderUid)) {
+    throw new Error('ትክክለኛ የተቀባይ ተማሪ መለያ ያስፈልጋል።');
+  }
+  const text = (input.text || '').trim().replace(/\r\n/g, '\n').slice(0, 1500);
+  if (text.length < 1) {
+    throw new Error('እባክዎ የሚላከውን መልዕክት ይጻፉ።');
+  }
+  const replyToId = sanitizeText(input.replyToId || '', 128);
+  const replyToSenderName = replyToId ? sanitizeText(input.replyToSenderName || '', 120) : '';
+  const replyToSnippet = replyToId ? sanitizeText(input.replyToSnippet || '', 160) : '';
+  const forwardedFromName = sanitizeText(input.forwardedFromName || '', 120);
+
+  return {
+    roomId,
+    roomType,
+    senderUid,
+    senderName,
+    senderBaptismalName,
+    senderClassLevel: input.senderClassLevel,
+    recipientUid,
+    text,
+    replyToId,
+    replyToSenderName,
+    replyToSnippet,
+    ...(forwardedFromName ? { forwardedFromName } : {}),
+  };
+}
 
