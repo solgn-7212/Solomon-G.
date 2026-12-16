@@ -2238,7 +2238,7 @@ export function DepartmentPortal({
             {isSuperAdmin ? (
               <div className="p-3 hidden lg:block flex-1 overflow-y-auto">
                 <p className="px-2 text-[11px] font-bold text-[#8B1E1E] mb-2">
-                  ❖ {pickLang(lang, 'ዋና አስተዳዳሪ — 7ቱ ክፍላት', 'Super Admin — 7 Depts')}
+                  ❖ {pickLang(lang, 'ዋና አስተዳዳሪ — 7ቱ ክፍላት', 'Admin — 7 Depts')}
                 </p>
                 <div className="space-y-1">
                   {SEVEN_DEPARTMENT_KEYS.map((key) => {

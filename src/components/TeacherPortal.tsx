@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   LogOut,
   MessageCircleQuestion,
+  MessageSquare,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -82,6 +83,7 @@ import { ServiceRosterSection } from './ServiceRosterSection';
 import { StaffAbsenceRequestsPanel } from './StaffAbsenceRequestsPanel';
 import { StudentDelegatesManager } from './StudentDelegatesManager';
 import { StudentNotificationManager } from './StudentNotificationManager';
+import { ParentCommentModal } from './ParentCommentModal';
 import { AdminAssignmentsSection } from './admin/AdminAssignmentsSection';
 import { AdminSpiritualQaSection } from './admin/AdminSpiritualQaSection';
 import { AdminTeachingsSection } from './admin/AdminTeachingsSection';
@@ -182,6 +184,8 @@ export function TeacherPortal({
   const [studyModeFilter, setStudyModeFilter] = useState<'all' | StudentStudyMode>('all');
   const [studentSearch, setStudentSearch] = useState('');
   const [downloadingReportUid, setDownloadingReportUid] = useState<string | null>(null);
+  const [commentTargetStudent, setCommentTargetStudent] =
+    useState<StudentDirectoryEntry | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -1577,42 +1581,53 @@ export function TeacherPortal({
                                   )}
                                 </td>
                                 <td className="py-2.5 px-3 text-right">
-                                  <button
-                                    type="button"
-                                    disabled={downloadingReportUid === stu.studentUid}
-                                      onClick={async () => {
-                                        setDownloadingReportUid(stu.studentUid);
-                                        try {
-                                          const stuAtt = scopedAttendance.filter(
-                                            (r) => r.studentUid === stu.studentUid
-                                          );
-                                          await downloadStudentReportCardPdf({
-                                            studentUid: stu.studentUid,
-                                            studentName: stu.fullName,
-                                            baptismalName: stu.baptismalName,
-                                            classLevel: cls,
-                                            studyMode: stu.studyMode === 'distance' ? 'distance' : 'regular',
-                                            academicYear: res?.academicYear || '2019 ዓ.ም.',
-                                            result: res || null,
-                                            attendanceRecords: stuAtt,
-                                          });
-                                        } catch (err) {
-                                          setActionError(
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'የPDF ሪፖርት ካርድ ማውረድ አልተቻለም።'
-                                          );
-                                        } finally {
-                                          setDownloadingReportUid(null);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#143A6B] rounded hover:bg-[#F3E7C9] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setCommentTargetStudent(stu)}
+                                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#8B1E1E] text-white rounded hover:bg-[#731818] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                      title="ለዚህ ተማሪ ወላጅ አስተያየት ላክ"
                                     >
-                                      <Download className="w-3 h-3" />
-                                      <span>
-                                        {downloadingReportUid === stu.studentUid ? '...' : 'PDF ካርድ'}
-                                      </span>
+                                      <MessageSquare className="w-3 h-3" />
+                                      <span>ለወላጅ አስተያየት</span>
                                     </button>
+                                    <button
+                                      type="button"
+                                      disabled={downloadingReportUid === stu.studentUid}
+                                        onClick={async () => {
+                                          setDownloadingReportUid(stu.studentUid);
+                                          try {
+                                            const stuAtt = scopedAttendance.filter(
+                                              (r) => r.studentUid === stu.studentUid
+                                            );
+                                            await downloadStudentReportCardPdf({
+                                              studentUid: stu.studentUid,
+                                              studentName: stu.fullName,
+                                              baptismalName: stu.baptismalName,
+                                              classLevel: cls,
+                                              studyMode: stu.studyMode === 'distance' ? 'distance' : 'regular',
+                                              academicYear: res?.academicYear || '2019 ዓ.ም.',
+                                              result: res || null,
+                                              attendanceRecords: stuAtt,
+                                            });
+                                          } catch (err) {
+                                            setActionError(
+                                              err instanceof Error
+                                                ? err.message
+                                                : 'የPDF ሪፖርት ካርድ ማውረድ አልተቻለም።'
+                                            );
+                                          } finally {
+                                            setDownloadingReportUid(null);
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 text-[11px] font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#143A6B] rounded hover:bg-[#F3E7C9] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        <span>
+                                          {downloadingReportUid === stu.studentUid ? '...' : 'PDF ካርድ'}
+                                        </span>
+                                      </button>
+                                  </div>
                                   </td>
                                 </tr>
                               );
@@ -2123,6 +2138,29 @@ export function TeacherPortal({
           </main>
         </div>
       </div>
+
+      {commentTargetStudent && effectiveUser && (
+        <ParentCommentModal
+          studentUid={commentTargetStudent.studentUid}
+          studentName={commentTargetStudent.fullName}
+          classLevel={normalizeClassLevel(commentTargetStudent.classLevel)}
+          senderRole="teacher"
+          senderUid={effectiveUser.uid}
+          senderName={teacherDisplayName}
+          staffEmails={
+            effectiveUser.email ? [effectiveUser.email] : [BOOTSTRAPPED_ADMIN_EMAIL]
+          }
+          onClose={() => setCommentTargetStudent(null)}
+          onNotice={(msg) => {
+            setActionError(null);
+            setActionNotice(msg);
+          }}
+          onError={(msg) => {
+            setActionNotice(null);
+            setActionError(msg);
+          }}
+        />
+      )}
     </div>
   );
 }

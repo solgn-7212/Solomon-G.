@@ -35,10 +35,14 @@ import {
   NotificationPriority,
   NotificationSender,
   OfficialDepartment,
+  ParentCommentCategory,
+  ParentCommentSenderRole,
+  ParentRelationship,
   PaymentSubmissionChannel,
   PropertyItemCategory,
   PropertyLoanStatus,
   RegistrationStatus,
+  ResultVisibilityConfig,
   ServiceDutyRole,
   SpiritualQuestionCategory,
   StudentAccountStatus,
@@ -61,6 +65,7 @@ import {
 import {
   ALL_VALID_SUBJECT_KEYS,
   clampScore100,
+  ClassLevelCurriculum,
   computeAnnualSummary,
   getSubjectsForClass,
   isValidSubjectKeyFormat,
@@ -3396,77 +3401,6 @@ export function validatePaymentSubmissionPayload(input: {
   };
 }
 
-export async function hashAdminPassword(
-  salt: string,
-  phoneKey: string,
-  password: string
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(`dtkm-admin-v1:${salt}:${phoneKey}:${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-export function validateAdminAccountPayload(input: {
-  phone: string;
-  password: string;
-  fullName: string;
-  baptismalName?: string;
-  role?: 'super_admin' | 'client_admin';
-  assignedScope?: string;
-  phoneVerified?: boolean;
-}) {
-  const phoneKey = normalizePhoneToKey(input.phone);
-  const phone = sanitizeText(input.phone.trim() || phoneKey, 24);
-  if (phone.length < 9) {
-    throw new Error('እባክዎ ትክክለኛ የስልክ ቁጥር ያስገቡ (ለምሳሌ፡ 0912345678)።');
-  }
-  const password = (input.password || '').trim();
-  if (password.length < 4 || password.length > 64) {
-    throw new Error('የአስተዳዳሪ የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
-  }
-  const fullName = sanitizeText(input.fullName, 120);
-  if (fullName.length < 2) {
-    throw new Error('እባክዎ ሙሉ ስምዎን ያስገቡ።');
-  }
-  const baptismalName = sanitizeText(input.baptismalName || '', 100);
-  const role: 'super_admin' | 'client_admin' =
-    input.role === 'client_admin' ? 'client_admin' : 'super_admin';
-  const validScopes = new Set([
-    'all',
-    'education_training',
-    'mezmur_arts',
-    'hr_admin',
-    'program_gubae',
-    'finance_property',
-    'info_relations',
-    'planning_dev',
-  ]);
-  const assignedScope = validScopes.has(input.assignedScope || '')
-    ? (input.assignedScope as
-        | 'all'
-        | 'education_training'
-        | 'mezmur_arts'
-        | 'hr_admin'
-        | 'program_gubae'
-        | 'finance_property'
-        | 'info_relations'
-        | 'planning_dev')
-    : 'all';
-  return {
-    phoneKey,
-    phone,
-    password,
-    fullName,
-    baptismalName,
-    role,
-    assignedScope,
-    phoneVerified: Boolean(input.phoneVerified),
-  };
-}
-
 export function buildDirectChatRoomId(uidA: string, uidB: string): string {
   const a = sanitizeText(uidA, 64);
   const b = sanitizeText(uidB, 64);
@@ -3624,4 +3558,245 @@ export function validateStudentChatMessagePayload(input: {
     ...(forwardedFromName ? { forwardedFromName } : {}),
   };
 }
+
+export const RESULT_RELEASE_DURATION_DAYS = 3;
+export const RESULT_RELEASE_WINDOW_MS = RESULT_RELEASE_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
+export function isResultVisibilityWindowOpen(
+  config: ResultVisibilityConfig | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!config || !config.enabled) return false;
+  if (
+    !Number.isFinite(config.releasedAtMs) ||
+    !Number.isFinite(config.expiresAtMs) ||
+    config.releasedAtMs <= 0 ||
+    config.expiresAtMs <= config.releasedAtMs
+  ) {
+    return false;
+  }
+  return nowMs >= config.releasedAtMs && nowMs < config.expiresAtMs;
+}
+
+export function isAnnualResultCompletedOutOf100(
+  result: StudentAnnualResult,
+  curricula?: ClassLevelCurriculum[]
+): boolean {
+  if (!result || !result.scores) return false;
+  const normalizedClass = normalizeClassLevel(result.classLevel);
+  const classSubjects =
+    curricula?.find((c) => c.key === normalizedClass)?.subjects ??
+    getSubjectsForClass(normalizedClass);
+  const subjectKeys =
+    classSubjects.length > 0
+      ? classSubjects.map((s) => s.key)
+      : Object.keys(result.scores);
+  if (subjectKeys.length === 0) return false;
+
+  // Must have a positive, graded score out of 100 for every subject in the class curriculum
+  return subjectKeys.every((key) => {
+    const val = result.scores[key];
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 100;
+  });
+}
+
+export function formatResultReleaseRemainingAm(
+  expiresAtMs: number,
+  nowMs = Date.now()
+): string {
+  const remainingMs = Math.max(0, expiresAtMs - nowMs);
+  if (remainingMs <= 0) return 'ጊዜው አልቋል';
+  const totalMinutes = Math.floor(remainingMs / 60_000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const mins = totalMinutes % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} ቀን`);
+  if (hours > 0 || days > 0) parts.push(`${hours} ሰዓት`);
+  parts.push(`${mins} ደቂቃ`);
+  return parts.join(' ');
+}
+
+const VALID_PARENT_RELATIONSHIPS: ParentRelationship[] = [
+  'father',
+  'mother',
+  'guardian',
+  'other',
+];
+
+const VALID_PARENT_COMMENT_CATEGORIES: ParentCommentCategory[] = [
+  'academic',
+  'behavior',
+  'attendance',
+  'spiritual',
+  'general',
+];
+
+export function validateParentAccountPayload(input: {
+  phone: string;
+  password?: string;
+  fullName: string;
+  relationship: ParentRelationship;
+  email?: string;
+  notes?: string;
+  linkedStudentUids: string[];
+  requirePassword?: boolean;
+}) {
+  const phoneKey = normalizePhoneToKey(input.phone);
+  const phone = sanitizeText(input.phone, 24);
+  if (phone.length < 9) {
+    throw new Error('ትክክለኛ የወላጅ ስልክ ቁጥር ያስገቡ።');
+  }
+  const fullName = sanitizeText(input.fullName, 120);
+  if (fullName.length < 2) {
+    throw new Error('እባክዎ የወላጅ / አሳዳጊ ሙሉ ስም ያስገቡ።');
+  }
+  const relationship: ParentRelationship = VALID_PARENT_RELATIONSHIPS.includes(
+    input.relationship
+  )
+    ? input.relationship
+    : 'guardian';
+
+  const email = sanitizeText(input.email || '', 160);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('የገባው የኢሜይል አድራሻ ትክክል አይደለም።');
+  }
+
+  const notes = sanitizeText(input.notes || '', 500);
+
+  if (input.requirePassword !== false) {
+    const pw = (input.password || '').trim();
+    if (pw.length < 4 || pw.length > 64) {
+      throw new Error('የይለፍ ቃል (PIN) ከ4 እስከ 64 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+    }
+  }
+
+  const linkedStudentUids = Array.from(
+    new Set(
+      (input.linkedStudentUids || [])
+        .map((uid) => sanitizeText(uid, 32))
+        .filter((uid) => /^stu_[0-9]{9,15}$/.test(uid))
+    )
+  ).slice(0, 10);
+
+  if (linkedStudentUids.length === 0) {
+    throw new Error('ቢያንስ አንድ የተማሪ መለያ ማያያዝ አለብዎት።');
+  }
+
+  return {
+    phoneKey,
+    phone,
+    fullName,
+    relationship,
+    email,
+    notes,
+    linkedStudentUids,
+  };
+}
+
+export function validateParentCommentPayload(input: {
+  studentUid: string;
+  studentName: string;
+  classLevel: ClassLevelKey;
+  senderRole: ParentCommentSenderRole;
+  senderUid: string;
+  senderName: string;
+  category: ParentCommentCategory;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  staffEmails?: string[];
+}) {
+  const studentUid = sanitizeText(input.studentUid, 32);
+  if (!/^stu_[0-9]{9,15}$/.test(studentUid)) {
+    throw new Error('ትክክለኛ የተማሪ መለያ ያስፈልጋል።');
+  }
+  const studentName = sanitizeText(input.studentName, 120);
+  if (studentName.length < 2) {
+    throw new Error('የተማሪ ስም መሞላት አለበት።');
+  }
+  const classLevel = normalizeClassLevel(input.classLevel);
+  const senderRole: ParentCommentSenderRole =
+    input.senderRole === 'admin' ? 'admin' : 'teacher';
+  const senderUid = sanitizeText(input.senderUid, 128);
+  if (!isValidIdString(senderUid)) {
+    throw new Error('የላኪ መለያ ትክክል አይደለም።');
+  }
+  const senderName = sanitizeText(input.senderName, 120);
+  if (senderName.length < 2) {
+    throw new Error('የላኪ ስም መሞላት አለበት።');
+  }
+  const category: ParentCommentCategory = VALID_PARENT_COMMENT_CATEGORIES.includes(
+    input.category
+  )
+    ? input.category
+    : 'general';
+  const priority: NotificationPriority =
+    input.priority === 'urgent' ? 'urgent' : 'normal';
+  const title = sanitizeText(input.title, 160);
+  if (title.length < 2) {
+    throw new Error('እባክዎ የአስተያየቱን ርዕስ (ቢያንስ 2 ፊደላት) ያስገቡ።');
+  }
+  const message = (input.message || '').trim().replace(/\r\n/g, '\n').slice(0, 2500);
+  if (message.length < 3) {
+    throw new Error('እባክዎ ለወላጅ የሚላከውን አስተያየት (ቢያንስ 3 ፊደላት) ይጻፉ።');
+  }
+
+  const staffEmails = Array.from(
+    new Set(
+      (input.staffEmails || [])
+        .map((e) => sanitizeText(e, 160).toLowerCase())
+        .filter(Boolean)
+    )
+  ).slice(0, 10);
+  if (staffEmails.length === 0) {
+    staffEmails.push(`${senderUid}@dtkm.local`);
+  }
+
+  return {
+    studentUid,
+    studentName,
+    classLevel,
+    senderRole,
+    senderUid,
+    senderName,
+    category,
+    priority,
+    title,
+    message,
+    staffEmails,
+  };
+}
+
+export function validateMonthlyDuesConfigPayload(input: {
+  monthlyAmountEtb: number;
+  dueDayOfMonth: number;
+  reminderDaysBefore: number;
+  note?: string;
+  updatedByName?: string;
+}) {
+  const monthlyAmountEtb = Number(input.monthlyAmountEtb);
+  if (!Number.isFinite(monthlyAmountEtb) || monthlyAmountEtb < 1 || monthlyAmountEtb > 100000) {
+    throw new Error('ወርሃዊ የመዋጮ መጠን ከ1 እስከ 100,000 ብር መሆን አለበት።');
+  }
+  const dueDayOfMonth = Math.round(Number(input.dueDayOfMonth));
+  if (!Number.isFinite(dueDayOfMonth) || dueDayOfMonth < 1 || dueDayOfMonth > 30) {
+    throw new Error('የወሩ መክፈያ ቀን ከ1 እስከ 30 መሆን አለበት።');
+  }
+  const reminderDaysBefore = Math.round(Number(input.reminderDaysBefore));
+  if (!Number.isFinite(reminderDaysBefore) || reminderDaysBefore < 1 || reminderDaysBefore > 15) {
+    throw new Error('ቅድመ-ማሳሰቢያ የሚላክበት ቀን ከ1 እስከ 15 ቀን መሆን አለበት።');
+  }
+  const note = sanitizeText(input.note || '', 400);
+  const updatedByName = sanitizeText(input.updatedByName || 'ዋና አስተዳዳሪ', 120) || 'ዋና አስተዳዳሪ';
+
+  return {
+    monthlyAmountEtb,
+    dueDayOfMonth,
+    reminderDaysBefore,
+    note,
+    updatedByName,
+  };
+}
+
 

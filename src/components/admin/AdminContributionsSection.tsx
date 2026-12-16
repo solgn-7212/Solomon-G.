@@ -3,6 +3,8 @@ import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   BarChart3,
+  BellRing,
+  Calendar,
   CheckCircle2,
   Coins,
   Download,
@@ -10,6 +12,7 @@ import {
   Package,
   Plus,
   Receipt,
+  Save,
   Scale,
   Search,
   ShieldCheck,
@@ -27,7 +30,9 @@ import {
   createSchoolExpense,
   deleteMemberContribution,
   deleteSchoolExpense,
+  dispatchMonthlyDueReminders,
   rejectPaymentSubmission,
+  saveMonthlyDuesConfig,
 } from '../../services/firestoreService';
 import {
   ClassLevelKey,
@@ -35,6 +40,7 @@ import {
   ContributionPaymentMethod,
   ExpenseCategory,
   MemberContribution,
+  MonthlyDuesConfig,
   PaymentSubmissionChannel,
   PaymentSubmissionStatus,
   PropertyItem,
@@ -44,6 +50,11 @@ import {
   StudentDirectoryEntry,
   StudentPaymentSubmission,
 } from '../../types';
+import {
+  DEFAULT_MONTHLY_DUES_SETTINGS,
+  formatEthiopianDateAm,
+  getEthiopianDateFromJsDate,
+} from '../../utils/ethiopianCalendar';
 import { downloadContributionReceiptPdf } from '../../utils/pdfGenerator';
 import { AdminPropertyLendingSection } from './AdminPropertyLendingSection';
 
@@ -63,6 +74,7 @@ interface AdminContributionsSectionProps {
   propertyLoans?: PropertyLoan[];
   studentAccounts: StudentAccount[];
   studentDirectory: StudentDirectoryEntry[];
+  monthlyDuesConfig?: MonthlyDuesConfig | null;
   subTab?: FinanceSubTab;
   onSubTabChange?: (tab: FinanceSubTab) => void;
   preselectedStudentUid?: string | null;
@@ -112,6 +124,7 @@ export function AdminContributionsSection({
   propertyLoans = [],
   studentAccounts,
   studentDirectory,
+  monthlyDuesConfig = null,
   subTab,
   onSubTabChange,
   preselectedStudentUid = null,
@@ -165,6 +178,28 @@ export function AdminContributionsSection({
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [previewSubmission, setPreviewSubmission] =
     useState<StudentPaymentSubmission | null>(null);
+
+  // Monthly Dues Schedule & 5-Day Advance Reminder State
+  const [duesAmount, setDuesAmount] = useState<number>(
+    monthlyDuesConfig?.monthlyAmountEtb ?? DEFAULT_MONTHLY_DUES_SETTINGS.monthlyAmountEtb
+  );
+  const [duesDay, setDuesDay] = useState<number>(
+    monthlyDuesConfig?.dueDayOfMonth ?? DEFAULT_MONTHLY_DUES_SETTINGS.dueDayOfMonth
+  );
+  const [duesLeadDays, setDuesLeadDays] = useState<number>(
+    monthlyDuesConfig?.reminderDaysBefore ?? DEFAULT_MONTHLY_DUES_SETTINGS.reminderDaysBefore
+  );
+  const [duesNote, setDuesNote] = useState<string>(monthlyDuesConfig?.note ?? '');
+  const [savingDuesConfig, setSavingDuesConfig] = useState(false);
+  const [dispatchingReminders, setDispatchingReminders] = useState(false);
+
+  useEffect(() => {
+    if (!monthlyDuesConfig) return;
+    setDuesAmount(monthlyDuesConfig.monthlyAmountEtb);
+    setDuesDay(monthlyDuesConfig.dueDayOfMonth);
+    setDuesLeadDays(monthlyDuesConfig.reminderDaysBefore);
+    setDuesNote(monthlyDuesConfig.note || '');
+  }, [monthlyDuesConfig]);
 
   useEffect(() => {
     if (preselectedStudentUid) {
@@ -454,6 +489,58 @@ export function AdminContributionsSection({
     }
   };
 
+  const handleSaveDuesConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingDuesConfig(true);
+    try {
+      await saveMonthlyDuesConfig({
+        monthlyAmountEtb: Number(duesAmount),
+        dueDayOfMonth: Number(duesDay),
+        reminderDaysBefore: Number(duesLeadDays),
+        note: duesNote.trim(),
+        updatedByUid: user.uid,
+        updatedByName: user.displayName || user.email || 'የፋይናንስ ክፍል',
+      });
+      onNotice?.(
+        `የወርሃዊ ክፍያ ቀን ቅንብር (${duesAmount} ብር · በየወሩ ${duesDay} ቀን · ከ${duesLeadDays} ቀን በፊት ማሳሰቢያ) ተቀምጧል።`
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'ቅንብሩን ማስቀመጥ አልተቻለም።');
+    } finally {
+      setSavingDuesConfig(false);
+    }
+  };
+
+  const handleDispatchDueReminders = async () => {
+    setDispatchingReminders(true);
+    try {
+      const effectiveCfg: MonthlyDuesConfig = {
+        id: 'monthlyDues',
+        monthlyAmountEtb: Number(duesAmount) || DEFAULT_MONTHLY_DUES_SETTINGS.monthlyAmountEtb,
+        dueDayOfMonth: Number(duesDay) || DEFAULT_MONTHLY_DUES_SETTINGS.dueDayOfMonth,
+        reminderDaysBefore: Number(duesLeadDays) || DEFAULT_MONTHLY_DUES_SETTINGS.reminderDaysBefore,
+        note: duesNote.trim(),
+        updatedByUid: user.uid,
+        updatedByName: user.displayName || user.email || 'የፋይናንስ ክፍል',
+      };
+      const result = await dispatchMonthlyDueReminders({
+        senderUid: user.uid,
+        senderName: user.displayName || 'የፋይናንስ ክፍል',
+        students: studentAccounts,
+        contributions,
+        paymentSubmissions,
+        config: effectiveCfg,
+      });
+      onNotice?.(
+        `የወርሃዊ ክፍያ ማሳሰቢያ ተልኳል፦ ${result.sentCount} ተማሪዎች/ወላጆች ተልኮላቸዋል (${result.alreadyPaidCount} ቀድመው ከፍለዋል፣ ${result.skippedCount} ከ${effectiveCfg.reminderDaysBefore} ቀን መስኮት ውጭ ናቸው)።`
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'ማሳሰቢያ መላክ አልተቻለም።');
+    } finally {
+      setDispatchingReminders(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 3-Tab Segmented Switcher */}
@@ -598,6 +685,108 @@ export function AdminContributionsSection({
                 {stats.count}
               </p>
             </div>
+          </div>
+
+          {/* Monthly Dues Schedule & 5-Day Advance Notification Card */}
+          <div className="bg-[#FBF4E2]/70 border border-[#C9973E]/60 rounded-lg p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-[#8B1E1E] flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-[#8B1E1E]" />
+                  <span>ወርሃዊ የክፍያ ቀን እና የ5 ቀን ቅድመ-ማሳሰቢያ</span>
+                </h3>
+                <p className="text-xs text-[#5C4E3D] mt-0.5 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#0B53A6]" />
+                  <span>
+                    የዛሬ ቀን (ኢትዮጵያዊ)፦{' '}
+                    <strong className="text-[#1F1915]">
+                      {formatEthiopianDateAm(getEthiopianDateFromJsDate(new Date()))}
+                    </strong>{' '}
+                    — መክፈያ ቀኑ ሊደርስ {duesLeadDays} ቀን ሲቀር ለተማሪውና ለወላጁ ራስ-ሰር ማሳሰቢያ ይታያል።
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={dispatchingReminders}
+                onClick={handleDispatchDueReminders}
+                className="px-3.5 py-2 text-xs font-semibold bg-[#8B1E1E] text-white rounded-md hover:bg-[#731818] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>
+                  {dispatchingReminders
+                    ? 'በመላክ ላይ...'
+                    : `ከ${duesLeadDays} ቀን በፊት ማሳሰቢያ ላክ`}
+                </span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveDuesConfig}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+            >
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
+                  ወርሃዊ መዋጮ (ብር)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50000}
+                  value={duesAmount}
+                  onChange={(e) => setDuesAmount(Number(e.target.value))}
+                  className="w-full h-9 px-3 text-xs font-mono tabular-nums bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
+                  የወሩ መክፈያ ቀን (1–30)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={duesDay}
+                  onChange={(e) => setDuesDay(Number(e.target.value))}
+                  className="w-full h-9 px-3 text-xs font-mono tabular-nums bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
+                  ቅድመ-ማሳሰቢያ (ቀናት በፊት)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  value={duesLeadDays}
+                  onChange={(e) => setDuesLeadDays(Number(e.target.value))}
+                  className="w-full h-9 px-3 text-xs font-mono tabular-nums bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
+                  ተጨማሪ ማስታወሻ (አማራጭ)
+                </label>
+                <input
+                  type="text"
+                  value={duesNote}
+                  onChange={(e) => setDuesNote(e.target.value)}
+                  placeholder="ለምሳሌ፡ በቴሌብር ወይም በንግድ ባንክ"
+                  className="w-full h-9 px-3 text-xs bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
+                />
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  disabled={savingDuesConfig}
+                  className="w-full h-9 px-4 text-xs font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingDuesConfig ? 'በማስቀመጥ...' : 'ቅንብር አስቀምጥ'}</span>
+                </button>
+              </div>
+            </form>
           </div>
 
           {/* Main Ledger & Record Form */}

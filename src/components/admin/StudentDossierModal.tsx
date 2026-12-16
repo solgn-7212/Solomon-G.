@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileText,
   KeyRound,
+  MessageSquare,
   Pencil,
   Printer,
   RotateCcw,
@@ -21,6 +22,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import { ParentCommentModal } from '../ParentCommentModal';
 import {
   CLASS_LEVEL_LABELS,
   normalizeClassLevel,
@@ -140,6 +142,9 @@ interface StudentDossierModalProps {
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
   onStudentUpdated?: (updated?: StudentAccount) => void;
+  adminUid?: string;
+  adminName?: string;
+  adminEmail?: string;
 }
 
 export function StudentDossierModal({
@@ -155,9 +160,13 @@ export function StudentDossierModal({
   onNotice,
   onError,
   onStudentUpdated,
+  adminUid = 'admin',
+  adminName = 'ዋና አስተዳዳሪ',
+  adminEmail,
 }: StudentDossierModalProps) {
   const t = UI_COPY[lang];
 
+  const [commentModalOpen, setCommentModalOpen] = useState(false);
   const [showResetPw, setShowResetPw] = useState(false);
   const [newPwInput, setNewPwInput] = useState('');
   const [showNewPw, setShowNewPw] = useState(false);
@@ -687,6 +696,15 @@ export function StudentDossierModal({
                       <span>ፈጣን መዋጮ</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setCommentModalOpen(true)}
+                    className="h-8 px-3 text-xs font-semibold bg-[#F6E9CB] border border-[#C9973E] hover:bg-[#EBD6A8] text-[#8B1E1E] rounded inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    title="ለዚህ ተማሪ ወላጅ አስተያየት እና መረጃ ላክ"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>ለወላጅ አስተያየት</span>
+                  </button>
                   <button
                     type="button"
                     disabled={archivingBusy}
@@ -1843,10 +1861,20 @@ export function StudentDossierModal({
 
                 {/* Section 8: Integrated Student Profile Panels (Contributions, Class Subjects & Marks, Attendance) */}
                 <section className="space-y-4 pt-2 print:hidden">
-                  <h4 className="text-xs sm:text-sm font-bold text-[#8B1E1E] flex items-center gap-2">
-                    <span>❖ ፰. የትምህርት፣ የመዋጮ እና የተገኝነት ማጠቃለያ</span>
-                    <span className="flex-1 border-b border-[#8B1E1E]/25" />
-                  </h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs sm:text-sm font-bold text-[#8B1E1E] flex-1 flex items-center gap-2">
+                      <span>❖ ፰. የትምህርት፣ የመዋጮ እና የተገኝነት ማጠቃለያ</span>
+                      <span className="flex-1 border-b border-[#8B1E1E]/25" />
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setCommentModalOpen(true)}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#8B1E1E] hover:bg-[#731818] text-white rounded inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>ለወላጅ አስተያየት ላክ / ታሪክ እይ</span>
+                    </button>
+                  </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Contribution Summary Card (Positive Sunday School Stewardship) */}
@@ -2083,6 +2111,20 @@ export function StudentDossierModal({
           </div>
         </HaregFrame>
       </div>
+      {commentModalOpen && (
+        <ParentCommentModal
+          studentUid={student.id}
+          studentName={student.fullName}
+          classLevel={normalizeClassLevel(student.ageGroup)}
+          senderRole="admin"
+          senderUid={adminUid}
+          senderName={adminName}
+          staffEmails={adminEmail ? [adminEmail] : []}
+          onClose={() => setCommentModalOpen(false)}
+          onNotice={onNotice}
+          onError={onError}
+        />
+      )}
     </div>
   );
 }

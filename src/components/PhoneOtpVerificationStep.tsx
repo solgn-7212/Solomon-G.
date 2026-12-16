@@ -27,7 +27,7 @@ export interface VerifiedPhoneResult {
 }
 
 interface PhoneOtpVerificationStepProps {
-  purpose: 'student_register' | 'client_admin_register';
+  purpose: 'student_register';
   initialPhone?: string;
   title?: string;
   subtitle?: string;

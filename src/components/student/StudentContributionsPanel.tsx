@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellRing,
+  Calendar,
   CheckCircle2,
   Clock,
   Coins,
@@ -23,11 +25,13 @@ import {
   ContributionCategory,
   ContributionPaymentMethod,
   MemberContribution,
+  MonthlyDuesConfig,
   PaymentSubmissionChannel,
   StudentAlert,
   StudentPaymentSubmission,
   StudentSession,
 } from '../../types';
+import { computeMonthlyPaymentReminderStatus } from '../../utils/ethiopianCalendar';
 import { downloadContributionReceiptPdf } from '../../utils/pdfGenerator';
 import {
   compressPaymentScreenshot,
@@ -39,6 +43,7 @@ interface StudentContributionsPanelProps {
   contributions: MemberContribution[];
   paymentSubmissions?: StudentPaymentSubmission[];
   paymentAlerts?: StudentAlert[];
+  monthlyDuesConfig?: MonthlyDuesConfig | null;
 }
 
 const CATEGORY_LABELS: Record<ContributionCategory, string> = {
@@ -85,6 +90,7 @@ export function StudentContributionsPanel({
   contributions,
   paymentSubmissions = [],
   paymentAlerts = [],
+  monthlyDuesConfig = null,
 }: StudentContributionsPanelProps) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -116,6 +122,16 @@ export function StudentContributionsPanel({
     const pendingCount = paymentSubmissions.filter((p) => p.status === 'pending').length;
     return { totalEtb, count: contributions.length, duesCount, pendingCount };
   }, [contributions, paymentSubmissions]);
+
+  const reminderStatus = useMemo(
+    () =>
+      computeMonthlyPaymentReminderStatus({
+        contributions,
+        paymentSubmissions,
+        config: monthlyDuesConfig,
+      }),
+    [monthlyDuesConfig, contributions, paymentSubmissions]
+  );
 
   const handleDownload = async (contrib: MemberContribution) => {
     setDownloadingId(contrib.id);
@@ -289,17 +305,50 @@ export function StudentContributionsPanel({
         </div>
       </div>
 
-      {/* Targeted Payment Approval / Rejection Alerts */}
+      {/* 5-Day Advance Monthly Payment Reminder Banner */}
+      {reminderStatus.shouldNotifyAdvance && (
+        <div className="rounded-lg border border-amber-400 bg-amber-50/90 text-amber-950 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <BellRing className="w-5 h-5 text-[#8B1E1E] shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="text-xs sm:text-sm font-bold text-[#8B1E1E]">
+                ❖ የወርሃዊ ክፍያ ማሳሰቢያ — {reminderStatus.targetMonthLabelAm}
+              </p>
+              <p className="text-xs leading-relaxed">
+                የ{reminderStatus.targetMonthLabelAm} ወርሃዊ ክፍያ የመጨረሻ ቀን ({reminderStatus.dueDateEthAm}) እየደረሰ ነው።{' '}
+                <span className="font-mono font-bold tabular-nums">
+                  ({reminderStatus.monthlyAmountEtb} ብር · በየወሩ {reminderStatus.dueDayOfMonth} ቀን)
+                </span>
+              </p>
+            </div>
+          </div>
+          <div className="text-[11px] font-semibold inline-flex items-center gap-1.5 text-amber-900 shrink-0">
+            <Calendar className="w-3.5 h-3.5" />
+            <span className="tabular-nums">
+              {reminderStatus.daysUntilDue > 0
+                ? `${reminderStatus.daysUntilDue} ቀን ቀርቷል`
+                : reminderStatus.daysUntilDue === 0
+                ? 'ዛሬ የመጨረሻ ቀን'
+                : `${Math.abs(reminderStatus.daysUntilDue)} ቀን አልፏል`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Targeted Payment Approval / Rejection / Due Reminder Alerts */}
       {paymentAlerts.length > 0 && (
         <div className="space-y-2.5">
           {paymentAlerts.slice(0, 4).map((alert) => {
             const isApproved = alert.alertType === 'payment_approved';
+            const isDueReminder = alert.alertType === 'monthly_due_reminder';
             return (
               <div
                 key={alert.id}
                 className={`rounded-lg border p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
                   isApproved
                     ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+                    : isDueReminder
+                    ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                     : 'bg-[#FDF2F2] border-[#8B1E1E]/40 text-[#5C1212]'
                 }`}
               >
@@ -307,6 +356,8 @@ export function StudentContributionsPanel({
                   <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                     {isApproved ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    ) : isDueReminder ? (
+                      <BellRing className="w-4 h-4 text-amber-800 shrink-0" />
                     ) : (
                       <XCircle className="w-4 h-4 text-[#8B1E1E] shrink-0" />
                     )}

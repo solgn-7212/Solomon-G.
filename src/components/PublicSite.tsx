@@ -59,9 +59,11 @@ import {
   Language,
   MemberContribution,
   Mezmur,
+  MonthlyDuesConfig,
   NotificationPriority,
   OfficialDepartment,
   PageRoute,
+  ResultVisibilityConfig,
   ServiceRosterEntry,
   SpiritualQuestion,
   StudentAccount,
@@ -125,6 +127,7 @@ const ALERT_TYPE_LABELS: Record<StudentAlertType, string> = {
   missing_attendance: '⚠ የተገኝነት ማንቂያ',
   payment_approved: '✓ የክፍያ ማረጋገጫ ጸድቋል',
   payment_rejected: '✕ የክፍያ ማረጋገጫ ውድቅ ሆኗል',
+  monthly_due_reminder: '❖ የወርሃዊ ክፍያ ማሳሰቢያ',
   custom: '❖ የግል መልእክት',
 };
 
@@ -149,6 +152,8 @@ interface PublicSiteProps {
   publishedExams: Exam[];
   studentSubmissions: ExamSubmission[];
   studentResults: StudentAnnualResult[];
+  resultVisibility?: ResultVisibilityConfig | null;
+  monthlyDuesConfig?: MonthlyDuesConfig | null;
   studentAttendance?: AttendanceRecord[];
   studentAbsenceRequests?: AbsenceRequest[];
   studentNotifications?: StudentNotification[];
@@ -194,6 +199,8 @@ export function PublicSite(props: PublicSiteProps) {
     publishedExams,
     studentSubmissions,
     studentResults,
+    resultVisibility = null,
+    monthlyDuesConfig = null,
     studentAttendance = [],
     studentAbsenceRequests = [],
     studentNotifications = [],
@@ -1627,6 +1634,8 @@ export function PublicSite(props: PublicSiteProps) {
                     exams={publishedExams}
                     submissions={studentSubmissions}
                     studentResults={studentResults}
+                    resultVisibility={resultVisibility}
+                    monthlyDuesConfig={monthlyDuesConfig}
                     attendanceRecords={studentAttendance}
                     absenceRequests={studentAbsenceRequests}
                     certificates={studentCertificates}
@@ -2409,7 +2418,11 @@ export function PublicSite(props: PublicSiteProps) {
         <main className="flex-1">
           {renderBranaBookShell(
             '❖ የወላጅ / የአሳዳጊ መከታተያ ❖',
-            <ParentPortalSection onNavigate={go} />
+            <ParentPortalSection
+              onNavigate={go}
+              resultVisibility={resultVisibility}
+              monthlyDuesConfig={monthlyDuesConfig}
+            />
           )}
         </main>
       )}

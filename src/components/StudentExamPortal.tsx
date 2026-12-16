@@ -43,6 +43,8 @@ import {
   Exam,
   ExamSubmission,
   MemberContribution,
+  MonthlyDuesConfig,
+  ResultVisibilityConfig,
   SpiritualQuestion,
   StudentAccount,
   StudentAlert,
@@ -58,6 +60,11 @@ import {
   downloadCertificatePdf,
   downloadStudentReportCardPdf,
 } from '../utils/pdfGenerator';
+import {
+  formatResultReleaseRemainingAm,
+  isAnnualResultCompletedOutOf100,
+  isResultVisibilityWindowOpen,
+} from '../utils/validation';
 import { StudentAuthGate } from './StudentAuthGate';
 import { StudentAbsenceExcusePanel } from './StudentAbsenceExcusePanel';
 import { StudentAttendanceHeatmap } from './StudentAttendanceHeatmap';
@@ -80,6 +87,8 @@ interface StudentExamPortalProps {
   exams: Exam[];
   submissions: ExamSubmission[];
   studentResults: StudentAnnualResult[];
+  resultVisibility?: ResultVisibilityConfig | null;
+  monthlyDuesConfig?: MonthlyDuesConfig | null;
   attendanceRecords?: AttendanceRecord[];
   absenceRequests?: AbsenceRequest[];
   certificates?: StudentCertificate[];
@@ -156,6 +165,8 @@ export function StudentExamPortal({
   exams,
   submissions,
   studentResults,
+  resultVisibility = null,
+  monthlyDuesConfig = null,
   attendanceRecords = [],
   absenceRequests = [],
   certificates = [],
@@ -245,12 +256,13 @@ export function StudentExamPortal({
 
   const needsLiveTicker = useMemo(() => {
     if (activeExamId) return true;
+    if (resultVisibility?.enabled && resultVisibility.expiresAtMs > nowMs) return true;
     return classRelevantExams.some((ex) => {
       if (!ex.scheduledStartAt) return false;
       const ms = Date.parse(ex.scheduledStartAt);
       return Number.isFinite(ms) && ms > nowMs;
     });
-  }, [activeExamId, classRelevantExams, nowMs]);
+  }, [activeExamId, classRelevantExams, nowMs, resultVisibility]);
 
   useEffect(() => {
     if (!needsLiveTicker) return;
@@ -260,6 +272,24 @@ export function StudentExamPortal({
     }, 1000);
     return () => window.clearInterval(id);
   }, [needsLiveTicker]);
+
+  const isResultWindowOpen = useMemo(
+    () => isResultVisibilityWindowOpen(resultVisibility, nowMs),
+    [resultVisibility, nowMs]
+  );
+
+  const hasExpiredResultWindow = Boolean(
+    resultVisibility?.enabled &&
+      resultVisibility.expiresAtMs > 0 &&
+      nowMs >= resultVisibility.expiresAtMs
+  );
+
+  const visibleAnnualResults = useMemo(() => {
+    if (!isResultWindowOpen) return [];
+    const require100 = resultVisibility?.requireCompleteOutOf100 !== false;
+    if (!require100) return studentResults;
+    return studentResults.filter((res) => isAnnualResultCompletedOutOf100(res, curricula));
+  }, [isResultWindowOpen, resultVisibility, studentResults, curricula]);
 
   const filteredExams = useMemo(() => {
     return classRelevantExams.filter(
@@ -285,7 +315,7 @@ export function StudentExamPortal({
     [exams, reviewSubmission]
   );
 
-  const latestAnnualAvg = studentResults[0]?.averageOutOf100 ?? null;
+  const latestAnnualAvg = visibleAnnualResults[0]?.averageOutOf100 ?? null;
 
   const performExamSubmit = useCallback(
     async (allowUnanswered: boolean) => {
@@ -509,17 +539,30 @@ export function StudentExamPortal({
                 <p className="text-base font-bold text-[#1F1915]">
                   {justSubmittedBanner.examTitle}
                 </p>
-                <p className="text-xs text-[#4A3E31] font-mono tabular-nums">
-                  ጥሬ ነጥብ፡ {justSubmittedBanner.rawScore} / {justSubmittedBanner.totalPoints}
-                </p>
+                {isResultWindowOpen ? (
+                  <p className="text-xs text-[#4A3E31] font-mono tabular-nums">
+                    ጥሬ ነጥብ፡ {justSubmittedBanner.rawScore} / {justSubmittedBanner.totalPoints}
+                  </p>
+                ) : (
+                  <p className="text-xs text-[#4A3E31]">
+                    መልስዎ ተመዝግቧል። ውጤትዎ ከ100% ሲጠናቀቅ እና አስተዳዳሪው «ውጤት እዩ» ብሎ ሲፈቅድ ለ3 ቀን ብቻ ይታያል።
+                  </p>
+                )}
               </div>
-              <div className="bg-[#FFFDF7] border border-emerald-300 rounded-md px-5 py-2.5 text-center">
-                <p className="text-[11px] text-[#5C4E3D]">ውጤት (ከ100)</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700">
-                  {justSubmittedBanner.scoreOutOf100}{' '}
-                  <span className="text-sm font-normal text-[#5C4E3D]">/100</span>
-                </p>
-              </div>
+              {isResultWindowOpen ? (
+                <div className="bg-[#FFFDF7] border border-emerald-300 rounded-md px-5 py-2.5 text-center">
+                  <p className="text-[11px] text-[#5C4E3D]">ውጤት (ከ100)</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                    {justSubmittedBanner.scoreOutOf100}{' '}
+                    <span className="text-sm font-normal text-[#5C4E3D]">/100</span>
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-[#FFFDF7] border border-[#D4C29E] rounded-md px-4 py-2.5 inline-flex items-center gap-2 text-xs font-semibold text-[#8B1E1E] shrink-0">
+                  <Lock className="w-4 h-4" />
+                  <span>ውጤቱ በአስተዳዳሪ እስኪለቀቅ ድረስ ተቆልፏል</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -838,7 +881,7 @@ export function StudentExamPortal({
 
                   <div className="bg-[#FDF1D6] border border-[#D4C29E] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
                     <p className="text-xs sm:text-sm text-[#3D3329]">
-                      መልስዎን ካስገቡ በኋላ ውጤትዎ ወዲያውኑ <strong>ከ100 ነጥብ</strong> ይታይዎታል።
+                      መልስዎን ካስገቡ በኋላ ውጤትዎ ከመቶ (100%) ሲጠናቀቅ እና አስተዳዳሪው «ውጤት እዩ» ብሎ ሲፈቅድ ለ3 ቀን ብቻ ይታይዎታል።
                     </p>
                     <button
                       type="submit"
@@ -884,7 +927,7 @@ export function StudentExamPortal({
                   </div>
 
                   {/* Submitted Exam Answer Review Panel */}
-                  {reviewSubmission && (
+                  {isResultWindowOpen && reviewSubmission && (
                     <div className="border-2 border-[#8B1E1E]/25 rounded-lg bg-[#FBF4E2]/80 p-5 sm:p-6 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#DFCFAF]">
                         <div>
@@ -1046,32 +1089,47 @@ export function StudentExamPortal({
 
                             {existingSub ? (
                               <div className="pt-3 border-t border-[#DFCFAF] flex flex-wrap items-center justify-between gap-3">
-                                <div>
-                                  <span className="text-[11px] text-emerald-700 font-semibold block">
-                                    ተፈትነዋል
-                                  </span>
-                                  <span className="font-mono text-lg font-bold text-[#0B53A6] tabular-nums">
-                                    {existingSub.scoreOutOf100}{' '}
-                                    <span className="text-xs font-normal text-[#5C4E3D]">
-                                      /100
+                                {isResultWindowOpen ? (
+                                  <>
+                                    <div>
+                                      <span className="text-[11px] text-emerald-700 font-semibold block">
+                                        ተፈትነዋል
+                                      </span>
+                                      <span className="font-mono text-lg font-bold text-[#0B53A6] tabular-nums">
+                                        {existingSub.scoreOutOf100}{' '}
+                                        <span className="text-xs font-normal text-[#5C4E3D]">
+                                          /100
+                                        </span>
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReviewSubmissionId(
+                                          reviewSubmissionId === existingSub.id
+                                            ? null
+                                            : existingSub.id
+                                        )
+                                      }
+                                      className="px-3.5 py-2 text-xs font-semibold border border-[#D4C29E] bg-[#FBF4E2] rounded-md text-[#1F1915] hover:bg-[#F3E7C9] cursor-pointer"
+                                    >
+                                      {reviewSubmissionId === existingSub.id
+                                        ? 'ዝጋ'
+                                        : 'መልሶቼን ይመልከቱ'}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <div className="w-full flex items-center justify-between gap-2 text-xs">
+                                    <span className="text-emerald-700 font-semibold inline-flex items-center gap-1">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>ተፈትነዋል (መልስዎ ገብቷል)</span>
                                     </span>
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReviewSubmissionId(
-                                      reviewSubmissionId === existingSub.id
-                                        ? null
-                                        : existingSub.id
-                                    )
-                                  }
-                                  className="px-3.5 py-2 text-xs font-semibold border border-[#D4C29E] bg-[#FBF4E2] rounded-md text-[#1F1915] hover:bg-[#F3E7C9] cursor-pointer"
-                                >
-                                  {reviewSubmissionId === existingSub.id
-                                    ? 'ዝጋ'
-                                    : 'መልሶቼን ይመልከቱ'}
-                                </button>
+                                    <span className="inline-flex items-center gap-1 text-[#8B1E1E] font-medium">
+                                      <Lock className="w-3.5 h-3.5" />
+                                      <span>ውጤት እስኪፈቀድ ተቆልፏል</span>
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <div className="pt-3 border-t border-[#DFCFAF] flex items-center justify-between gap-3">
@@ -1110,19 +1168,61 @@ export function StudentExamPortal({
              ================================================================= */}
           {activeTab === 'my_grades' && (
             <div className="space-y-6">
-              {studentResults.length === 0 ? (
-                <div className="py-10 px-4 text-center space-y-2 border border-dashed border-[#DFCFAF] rounded-lg bg-[#FAF7F0]">
-                  <Award className="w-7 h-7 text-[#0B53A6]/60 mx-auto" />
-                  <p className="text-sm font-bold text-[#1F1915]">
-                    የዓመቱ ይፋዊ ውጤትዎ ገና አልተመዘገበም
+              {!isResultWindowOpen ? (
+                <div className="py-10 px-5 text-center space-y-3 border-2 border-dashed border-[#C9973E]/60 rounded-lg bg-[#FBF4E2]/70">
+                  <div className="w-11 h-11 rounded-full bg-[#8B1E1E]/10 border border-[#8B1E1E]/30 flex items-center justify-center mx-auto text-[#8B1E1E]">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-[#143A6B]">
+                    {hasExpiredResultWindow
+                      ? 'የ3 ቀን የውጤት መመልከቻ ጊዜ አልቋል'
+                      : 'የውጤት መመልከቻ ገና አልተከፈተም'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-[#4A3E31] max-w-lg mx-auto leading-relaxed">
+                    ውጤትዎ የሚታየው ሁሉም ትምህርቶች ከመቶ (100%) ተሞልተው ሲጠናቀቁ እና አስተዳዳሪው «ውጤት እዩ» ብሎ ሲፈቅድ <strong>ለ3 ቀን ብቻ</strong> ነው።
                   </p>
-                  <p className="text-xs text-[#5C4E3D] max-w-md mx-auto">
-                    መምህራን የክፍልዎን ውጤት (ከ100) ሲመዘግቡ እዚህ በራሱ ይታያል።
-                  </p>
+                  {submissions.length > 0 && (
+                    <p className="text-xs text-[#0B53A6] font-medium">
+                      ✓ ያስረከቧቸው {submissions.length} የኦንላይን ፈተናዎች ተመዝግበዋል፤ ውጤቱ በአስተዳዳሪው ሲለቀቅ እዚህ ይታያል።
+                    </p>
+                  )}
                 </div>
               ) : (
-                <div className="space-y-6">
-                  {studentResults.map((res) => {
+                <>
+                  {resultVisibility && (
+                    <div className="bg-emerald-50/85 border border-emerald-300 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>
+                          የውጤት መመልከቻ ክፍት ነው (ለ3 ቀን) · የቀረው ጊዜ፦{' '}
+                          <strong className="font-mono tabular-nums">
+                            {formatResultReleaseRemainingAm(resultVisibility.expiresAtMs, nowMs)}
+                          </strong>
+                        </span>
+                      </div>
+                      {resultVisibility.note && (
+                        <span className="text-emerald-800">{resultVisibility.note}</span>
+                      )}
+                    </div>
+                  )}
+
+                  {visibleAnnualResults.length === 0 ? (
+                    <div className="py-10 px-4 text-center space-y-2 border border-dashed border-[#DFCFAF] rounded-lg bg-[#FAF7F0]">
+                      <Award className="w-7 h-7 text-[#0B53A6]/60 mx-auto" />
+                      <p className="text-sm font-bold text-[#1F1915]">
+                        {studentResults.length > 0
+                          ? 'ውጤትዎ ገና ከመቶ (100%) አልተጠናቀቀም'
+                          : 'የዓመቱ ይፋዊ ውጤትዎ ገና አልተመዘገበም'}
+                      </p>
+                      <p className="text-xs text-[#5C4E3D] max-w-md mx-auto">
+                        {studentResults.length > 0
+                          ? 'ሁሉም የክፍልዎ ትምህርቶች ከመቶ (100%) ተሞልተው ሲጠናቀቁ ውጤትዎ እዚህ ይታያል።'
+                          : 'መምህራን የክፍልዎን ውጤት (ከ100) ሲመዘግቡ እዚህ በራሱ ይታያል።'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-6">
+                      {visibleAnnualResults.map((res) => {
                     const configuredResSubjects = getSubjectsForClass(res.classLevel);
                     const resSubjects =
                       configuredResSubjects.length > 0
@@ -1381,6 +1481,8 @@ export function StudentExamPortal({
                   </div>
                 </div>
               )}
+                </>
+              )}
               {/* Official Certificates & Promotion Awards */}
               {certificates.length > 0 && (
                 <div className="space-y-3">
@@ -1476,8 +1578,12 @@ export function StudentExamPortal({
               studentSession={studentSession}
               contributions={contributions}
               paymentSubmissions={paymentSubmissions}
+              monthlyDuesConfig={monthlyDuesConfig}
               paymentAlerts={personalAlerts.filter(
-                (a) => a.alertType === 'payment_approved' || a.alertType === 'payment_rejected'
+                (a) =>
+                  a.alertType === 'payment_approved' ||
+                  a.alertType === 'payment_rejected' ||
+                  a.alertType === 'monthly_due_reminder'
               )}
             />
           )}

@@ -38,14 +38,7 @@ import {
   AbsenceReasonCategory,
   AbsenceRequest,
   AbsenceRequestStatus,
-  AdminAccount,
-  AdminAccountStatus,
-  AdminDeviceEntry,
-  AdminDeviceLock,
-  AdminPhoneSession,
   AdminRecord,
-  AdminRole,
-  AdminUidMapEntry,
   AgeGroup,
   AnnualSubjectKey,
   Assignment,
@@ -95,9 +88,17 @@ import {
   MemberRegistration,
   Mezmur,
   MezmurCategory,
+  MonthlyDuesConfig,
   NotificationPriority,
   NotificationSender,
   OfficialDepartment,
+  ParentAccount,
+  ParentChildFullData,
+  ParentComment,
+  ParentCommentCategory,
+  ParentCommentSenderRole,
+  ParentRelationship,
+  ParentSession,
   ParentStudentSummary,
   PaymentSubmissionChannel,
   PaymentTransactionLock,
@@ -108,6 +109,7 @@ import {
   PropertyLoan,
   PropertyLoanStatus,
   RegistrationStatus,
+  ResultVisibilityConfig,
   SchoolExpense,
   ServiceDutyRole,
   ServiceRosterEntry,
@@ -159,10 +161,8 @@ import {
   buildWelcomeApprovalContent,
   sendEmailsViaBackend,
 } from './notificationEmailService';
-import { getDeviceLabel, getOrCreateDeviceId, MAX_ADMIN_DEVICES } from '../utils/deviceLock';
 import {
   generateRandomSalt,
-  hashAdminPassword,
   hashDepartmentPasscode,
   hashStudentPassword,
   hashTeacherPassword,
@@ -171,7 +171,6 @@ import {
   normalizePhoneToKey,
   normalizeTransactionIdKey,
   sanitizeText,
-  validateAdminAccountPayload,
   validateAdminTeacherAccountUpdatePayload,
   validateAssignmentPayload,
   validateAssignmentSubmissionPayload,
@@ -219,49 +218,19 @@ import {
   buildDirectChatRoomId,
   validateStudentChatRoomPayload,
   validateStudentChatMessagePayload,
+  validateParentAccountPayload,
+  validateParentCommentPayload,
+  validateMonthlyDuesConfigPayload,
 } from '../utils/validation';
-
-export async function resolveAdminIdentity(
-  uid: string,
-  email: string | null | undefined,
-  emailVerified: boolean
-): Promise<{
-  isAdmin: boolean;
-  role: AdminRole | null;
-  uidMap: AdminUidMapEntry | null;
-}> {
-  if (!emailVerified || !uid) {
-    return { isAdmin: false, role: null, uidMap: null };
-  }
-  if (email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-    return { isAdmin: true, role: 'super_admin', uidMap: null };
-  }
-  const path = `adminUidMap/${uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'adminUidMap', uid));
-    if (snap.exists()) {
-      const data = snap.data() as Omit<AdminUidMapEntry, 'id'>;
-      if (data.status === 'approved' && data.role === 'client_admin') {
-        return {
-          isAdmin: true,
-          role: 'client_admin',
-          uidMap: { id: snap.id, ...data },
-        };
-      }
-    }
-    return { isAdmin: false, role: null, uidMap: null };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
+import { computeMonthlyPaymentReminderStatus } from '../utils/ethiopianCalendar';
 
 export async function checkIsUserAdmin(
   uid: string,
   email: string | null | undefined,
   emailVerified: boolean
 ): Promise<boolean> {
-  const res = await resolveAdminIdentity(uid, email, emailVerified);
-  return res.isAdmin;
+  if (!emailVerified || !uid || !email) return false;
+  return email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
 }
 
 export async function checkDeptStaffAccess(
@@ -8352,774 +8321,6 @@ export async function rejectPaymentSubmission(input: {
   }
 }
 
-export const ADMIN_DEVICE_LOCK_DOC_ID = 'primary_super_admin';
-
-export function toAdminPhoneSession(acc: AdminAccount): AdminPhoneSession {
-  return {
-    uid: acc.id,
-    phoneKey: acc.phoneKey,
-    phone: acc.phone,
-    fullName: acc.fullName,
-    baptismalName: acc.baptismalName,
-    role: acc.role || 'super_admin',
-    assignedScope: acc.assignedScope,
-    status: acc.status,
-  };
-}
-
-function mergeDeviceSlotList(
-  existingDevices: AdminDeviceEntry[] | undefined,
-  deviceId: string,
-  label: string,
-  nowIso: string
-): { allowed: boolean; devices: AdminDeviceEntry[] } {
-  const list = Array.isArray(existingDevices)
-    ? existingDevices
-        .filter((d) => d && typeof d.deviceId === 'string' && d.deviceId.length >= 6)
-        .slice(0, MAX_ADMIN_DEVICES)
-    : [];
-  const idx = list.findIndex((d) => d.deviceId === deviceId);
-  if (idx >= 0) {
-    const next = list.map((d, i) =>
-      i === idx
-        ? {
-            deviceId: d.deviceId,
-            label: sanitizeText(label || d.label, 80) || 'Device',
-            registeredAt: d.registeredAt || nowIso,
-            lastSeenAt: nowIso,
-          }
-        : d
-    );
-    return { allowed: true, devices: next };
-  }
-  if (list.length >= MAX_ADMIN_DEVICES) {
-    return { allowed: false, devices: list };
-  }
-  return {
-    allowed: true,
-    devices: [
-      ...list,
-      {
-        deviceId,
-        label: sanitizeText(label, 80) || 'Device',
-        registeredAt: nowIso,
-        lastSeenAt: nowIso,
-      },
-    ],
-  };
-}
-
-export async function checkAdminPhoneExists(phone: string): Promise<{
-  exists: boolean;
-  role?: AdminRole;
-  status?: AdminAccountStatus;
-  fullName?: string;
-}> {
-  const phoneKey = normalizePhoneToKey(phone);
-  const accountId = `adm_${phoneKey}`;
-  try {
-    const snap = await getDoc(doc(db, 'adminAccounts', accountId));
-    if (!snap.exists()) return { exists: false };
-    const data = snap.data() as Omit<AdminAccount, 'id'>;
-    return {
-      exists: true,
-      role: data.role,
-      status: data.status,
-      fullName: data.fullName,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `adminAccounts/${accountId}`);
-  }
-}
-
-export async function registerAdminWithPhone(input: {
-  fullName: string;
-  baptismalName?: string;
-  phone: string;
-  password: string;
-}): Promise<AdminAccount> {
-  const curUser = auth.currentUser;
-  const isSuperAdmin =
-    Boolean(curUser?.emailVerified) &&
-    (curUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-  if (!isSuperAdmin) {
-    throw new Error(
-      `ዋና አስተዳዳሪ (Super Admin) በስልክ መመዝገብ የሚችለው በዋናው Google መለያ (${BOOTSTRAPPED_ADMIN_EMAIL}) ብቻ ነው።`
-    );
-  }
-
-  const clean = validateAdminAccountPayload({ ...input, role: 'super_admin' });
-  const accountId = `adm_${clean.phoneKey}`;
-  const path = `adminAccounts/${accountId}`;
-  const passwordSalt = generateRandomSalt();
-  const passwordHash = await hashAdminPassword(passwordSalt, clean.phoneKey, clean.password);
-  const currentDeviceId = getOrCreateDeviceId();
-  const currentLabel = getDeviceLabel();
-  const nowIso = new Date().toISOString();
-
-  const accRef = doc(db, 'adminAccounts', accountId);
-  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
-
-  try {
-    let finalDevices: AdminDeviceEntry[] = [];
-    await runTransaction(db, async (tx) => {
-      const [accSnap, lockSnap] = await Promise.all([tx.get(accRef), tx.get(lockRef)]);
-      if (accSnap.exists()) {
-        throw new Error(
-          'ይህ የስልክ ቁጥር አስቀድሞ በአስተዳዳሪነት ተመዝግቧል። እባክዎ «በስልክ ቁጥር ግባ» በሚለው ይግቡ።'
-        );
-      }
-
-      const lockExists = lockSnap.exists();
-      const existingLockDevices = lockExists
-        ? ((lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [])
-        : [];
-      const merged = mergeDeviceSlotList(
-        existingLockDevices,
-        currentDeviceId,
-        currentLabel,
-        nowIso
-      );
-      if (!merged.allowed) {
-        throw new Error(
-          `ይህ የአስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተመዝግቧል። ከ2 መሣሪያ በላይ መክፈት ወይም መመዝገብ አይቻልም።`
-        );
-      }
-      finalDevices = merged.devices;
-
-      if (lockExists) {
-        tx.update(lockRef, {
-          authorizedDevices: finalDevices,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        tx.set(lockRef, {
-          ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-          authorizedDevices: finalDevices,
-          maxDevices: MAX_ADMIN_DEVICES,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      tx.set(accRef, {
-        phoneKey: clean.phoneKey,
-        phone: clean.phone,
-        passwordSalt,
-        passwordHash,
-        fullName: clean.fullName,
-        baptismalName: clean.baptismalName,
-        role: 'super_admin' as AdminRole,
-        status: 'approved' as AdminAccountStatus,
-        ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-        phoneVerified: true,
-        googleUid: curUser?.uid || '',
-        googleEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-        assignedScope: 'all',
-        approvedByUid: curUser?.uid || '',
-        rejectionReason: '',
-        authorizedDevices: finalDevices,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    return {
-      id: accountId,
-      phoneKey: clean.phoneKey,
-      phone: clean.phone,
-      passwordSalt,
-      passwordHash,
-      fullName: clean.fullName,
-      baptismalName: clean.baptismalName,
-      role: 'super_admin',
-      status: 'approved',
-      ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-      phoneVerified: true,
-      googleUid: curUser?.uid || '',
-      googleEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-      assignedScope: 'all',
-      authorizedDevices: finalDevices,
-    };
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes('አስቀድሞ') || error.message.includes('ከ2 መሣሪያ'))
-    ) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function registerClientAdminWithPhone(input: {
-  fullName: string;
-  baptismalName?: string;
-  phone: string;
-  password: string;
-  assignedScope?: 'all' | OfficialDepartment;
-  phoneVerified: boolean;
-}): Promise<AdminAccount> {
-  if (!input.phoneVerified) {
-    throw new Error('እባክዎ መጀመሪያ የስልክ ቁጥርዎን በSMS OTP ኮድ ያረጋግጡ።');
-  }
-  const curUser = auth.currentUser;
-  if (!curUser || !curUser.emailVerified || !curUser.email) {
-    throw new Error('እባክዎ መጀመሪያ የClient Admin መለያዎን ከGoogle መለያዎ ጋር ያያይዙ።');
-  }
-  const googleEmail = curUser.email.toLowerCase();
-  if (googleEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-    throw new Error(
-      `«${BOOTSTRAPPED_ADMIN_EMAIL}» የዋና አስተዳዳሪ (Super Admin) መለያ ነው። ለClient አስተዳዳሪ እባክዎ ሌላ የGoogle መለያ ይጠቀሙ።`
-    );
-  }
-
-  const clean = validateAdminAccountPayload({
-    ...input,
-    role: 'client_admin',
-    phoneVerified: true,
-  });
-  const accountId = `adm_${clean.phoneKey}`;
-  const path = `adminAccounts/${accountId}`;
-  const passwordSalt = generateRandomSalt();
-  const passwordHash = await hashAdminPassword(passwordSalt, clean.phoneKey, clean.password);
-  const accRef = doc(db, 'adminAccounts', accountId);
-
-  try {
-    await runTransaction(db, async (tx) => {
-      const accSnap = await tx.get(accRef);
-      if (accSnap.exists()) {
-        throw new Error('ይህ የስልክ ቁጥር አስቀድሞ በአስተዳዳሪነት ተመዝግቧል። እባክዎ በመግቢያ በኩል ይግቡ።');
-      }
-      tx.set(accRef, {
-        phoneKey: clean.phoneKey,
-        phone: clean.phone,
-        passwordSalt,
-        passwordHash,
-        fullName: clean.fullName,
-        baptismalName: clean.baptismalName,
-        role: 'client_admin' as AdminRole,
-        status: 'pending' as AdminAccountStatus,
-        ownerEmail: googleEmail,
-        phoneVerified: true,
-        googleUid: curUser.uid,
-        googleEmail,
-        assignedScope: clean.assignedScope,
-        approvedByUid: '',
-        rejectionReason: '',
-        authorizedDevices: [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    return {
-      id: accountId,
-      phoneKey: clean.phoneKey,
-      phone: clean.phone,
-      passwordSalt,
-      passwordHash,
-      fullName: clean.fullName,
-      baptismalName: clean.baptismalName,
-      role: 'client_admin',
-      status: 'pending',
-      ownerEmail: googleEmail,
-      phoneVerified: true,
-      googleUid: curUser.uid,
-      googleEmail,
-      assignedScope: clean.assignedScope,
-      approvedByUid: '',
-      rejectionReason: '',
-      authorizedDevices: [],
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('አስቀድሞ')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function verifyAdminPhoneCredentials(
-  phone: string,
-  password: string,
-  expectedRole?: AdminRole
-): Promise<AdminAccount> {
-  const phoneKey = normalizePhoneToKey(phone);
-  if (!password || password.trim().length < 1) {
-    throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
-  }
-  const accountId = `adm_${phoneKey}`;
-  const path = `adminAccounts/${accountId}`;
-
-  let snapData: Omit<AdminAccount, 'id'> | null = null;
-  try {
-    const snap = await getDoc(doc(db, 'adminAccounts', accountId));
-    if (snap.exists()) {
-      snapData = snap.data() as Omit<AdminAccount, 'id'>;
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-
-  if (!snapData) {
-    throw new Error(
-      'ይህ የስልክ ቁጥር ገና በአስተዳዳሪነት አልተመዘገበም። እባክዎ መጀመሪያ ምዝገባ ይሙሉ።'
-    );
-  }
-
-  if (expectedRole === 'super_admin' && snapData.role === 'client_admin') {
-    throw new Error(
-      'ይህ ስልክ ቁጥር የተመዘገበው እንደ Client አስተዳዳሪ (Client Admin) ነው። እባክዎ «Client አስተዳዳሪ» መግቢያን ይምረጡ።'
-    );
-  }
-  if (expectedRole === 'client_admin' && snapData.role === 'super_admin') {
-    throw new Error(
-      'ይህ ስልክ ቁጥር የዋና አስተዳዳሪ (Super Admin) መለያ ነው። እባክዎ «ዋና አስተዳዳሪ (Super Admin)» መግቢያን ይምረጡ።'
-    );
-  }
-
-  const computedHash = await hashAdminPassword(
-    snapData.passwordSalt,
-    snapData.phoneKey,
-    password.trim()
-  );
-  if (computedHash !== snapData.passwordHash) {
-    throw new Error('ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።');
-  }
-  if (expectedRole === 'client_admin') {
-    return {
-      id: accountId,
-      ...snapData,
-    };
-  }
-  if (snapData.status !== 'approved') {
-    throw new Error('ይህ የአስተዳዳሪ መለያ በጊዜያዊነት ታግዷል ወይም ማጽደቂያ ይጠብቃል።');
-  }
-
-  const currentDeviceId = getOrCreateDeviceId();
-  const existingDevices = Array.isArray(snapData.authorizedDevices)
-    ? snapData.authorizedDevices
-    : [];
-  const alreadyAuthorized = existingDevices.some((d) => d.deviceId === currentDeviceId);
-  if (!alreadyAuthorized && existingDevices.length >= MAX_ADMIN_DEVICES) {
-    throw new Error(
-      `ይህ የአስተዳዳሪ መለያ አስቀድሞ በ${MAX_ADMIN_DEVICES} መሣሪያዎች ላይ ተከፍቷል። ከ2 መሣሪያ በላይ መክፈት ወይም መሥራት አይቻልም።`
-    );
-  }
-
-  return {
-    id: accountId,
-    ...snapData,
-  };
-}
-
-export async function ensureClientAdminDeviceSlot(
-  accountId: string
-): Promise<{
-  allowed: boolean;
-  devices: AdminDeviceEntry[];
-  reason?: 'limit_reached' | 'not_approved';
-}> {
-  const curUser = auth.currentUser;
-  if (!curUser || !curUser.emailVerified || !accountId.startsWith('adm_')) {
-    return { allowed: false, devices: [] };
-  }
-  const deviceId = getOrCreateDeviceId();
-  const deviceLabel = getDeviceLabel();
-  const nowIso = new Date().toISOString();
-  const accRef = doc(db, 'adminAccounts', accountId);
-
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(accRef);
-    if (!snap.exists()) {
-      return { allowed: false, devices: [], reason: 'not_approved' as const };
-    }
-    const data = snap.data() as Omit<AdminAccount, 'id'>;
-    if (data.role !== 'client_admin' || data.status !== 'approved' || data.googleUid !== curUser.uid) {
-      return { allowed: false, devices: [], reason: 'not_approved' as const };
-    }
-
-    const existing = Array.isArray(data.authorizedDevices) ? data.authorizedDevices : [];
-    const merged = mergeDeviceSlotList(existing, deviceId, deviceLabel, nowIso);
-    if (!merged.allowed) {
-      return {
-        allowed: false,
-        devices: merged.devices,
-        reason: 'limit_reached' as const,
-      };
-    }
-
-    tx.update(accRef, {
-      authorizedDevices: merged.devices,
-      updatedAt: serverTimestamp(),
-    });
-    return {
-      allowed: true,
-      devices: merged.devices,
-    };
-  });
-}
-
-export async function removeClientAdminDeviceSlot(
-  accountId: string,
-  deviceIdToRemove?: string
-): Promise<void> {
-  const targetDeviceId = deviceIdToRemove || getOrCreateDeviceId();
-  const accRef = doc(db, 'adminAccounts', accountId);
-  try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(accRef);
-      if (!snap.exists()) return;
-      const data = snap.data() as Omit<AdminAccount, 'id'>;
-      const curDevices = Array.isArray(data.authorizedDevices) ? data.authorizedDevices : [];
-      const nextDevices = curDevices
-        .filter((d) => d.deviceId !== targetDeviceId)
-        .slice(0, MAX_ADMIN_DEVICES);
-      if (curDevices.length !== nextDevices.length) {
-        tx.update(accRef, {
-          authorizedDevices: nextDevices,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${accountId}`);
-  }
-}
-
-export async function approveClientAdminAccount(account: AdminAccount): Promise<void> {
-  const superAdminUid = auth.currentUser?.uid || '';
-  if (!account.googleUid) {
-    throw new Error('ይህ Client Admin ከGoogle መለያ ጋር ስላልተያያዘ ማጽደቅ አይቻልም።');
-  }
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'adminAccounts', account.id), {
-    status: 'approved' as AdminAccountStatus,
-    approvedByUid: superAdminUid,
-    rejectionReason: '',
-    updatedAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'adminUidMap', account.googleUid), {
-    accountId: account.id,
-    phoneKey: account.phoneKey,
-    fullName: account.fullName,
-    role: 'client_admin',
-    status: 'approved' as AdminAccountStatus,
-    assignedScope: account.assignedScope || 'all',
-    approvedByUid: superAdminUid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
-  }
-}
-
-export async function rejectClientAdminAccount(
-  account: AdminAccount,
-  reason = ''
-): Promise<void> {
-  const cleanReason = sanitizeText(reason, 300) || 'በዋና አስተዳዳሪ አልጸደቀም።';
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'adminAccounts', account.id), {
-    status: 'rejected' as AdminAccountStatus,
-    rejectionReason: cleanReason,
-    updatedAt: serverTimestamp(),
-  });
-  if (account.googleUid) {
-    batch.delete(doc(db, 'adminUidMap', account.googleUid));
-  }
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
-  }
-}
-
-export async function setClientAdminAccountStatus(
-  account: AdminAccount,
-  nextStatus: 'approved' | 'disabled'
-): Promise<void> {
-  if (nextStatus === 'approved') {
-    await approveClientAdminAccount(account);
-    return;
-  }
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'adminAccounts', account.id), {
-    status: 'disabled' as AdminAccountStatus,
-    updatedAt: serverTimestamp(),
-  });
-  if (account.googleUid) {
-    batch.delete(doc(db, 'adminUidMap', account.googleUid));
-  }
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminAccounts/${account.id}`);
-  }
-}
-
-export function subscribeAdminAccountById(
-  accountId: string,
-  onData: (account: AdminAccount | null) => void,
-  onError?: (err: Error) => void
-) {
-  const path = `adminAccounts/${accountId}`;
-  return onSnapshot(
-    doc(db, 'adminAccounts', accountId),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
-      }
-      onData({
-        id: snap.id,
-        ...(snap.data() as Omit<AdminAccount, 'id'>),
-      });
-    },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.GET, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
-    }
-  );
-}
-
-export async function ensureAdminDeviceSlot(
-  phoneAccountId?: string | null
-): Promise<{
-  allowed: boolean;
-  devices: AdminDeviceEntry[];
-  reason?: 'limit_reached';
-}> {
-  const curUser = auth.currentUser;
-  const isSuperAdmin =
-    Boolean(curUser?.emailVerified) &&
-    (curUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-  if (!isSuperAdmin) {
-    return { allowed: false, devices: [] };
-  }
-
-  const deviceId = getOrCreateDeviceId();
-  const deviceLabel = getDeviceLabel();
-  const nowIso = new Date().toISOString();
-  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
-  const phoneRef =
-    phoneAccountId && phoneAccountId.startsWith('adm_')
-      ? doc(db, 'adminAccounts', phoneAccountId)
-      : null;
-
-  return runTransaction(db, async (tx) => {
-    const lockSnap = await tx.get(lockRef);
-    const phoneSnap = phoneRef ? await tx.get(phoneRef) : null;
-
-    const lockExists = lockSnap.exists();
-    const existingLockDevices = lockExists
-      ? ((lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [])
-      : [];
-
-    const merged = mergeDeviceSlotList(existingLockDevices, deviceId, deviceLabel, nowIso);
-    if (!merged.allowed) {
-      return {
-        allowed: false,
-        devices: merged.devices,
-        reason: 'limit_reached' as const,
-      };
-    }
-
-    if (lockExists) {
-      tx.update(lockRef, {
-        authorizedDevices: merged.devices,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      tx.set(lockRef, {
-        ownerEmail: BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
-        authorizedDevices: merged.devices,
-        maxDevices: MAX_ADMIN_DEVICES,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    if (phoneRef && phoneSnap && phoneSnap.exists() && (phoneSnap.data() as Omit<AdminAccount, 'id'>).role === 'super_admin') {
-      tx.update(phoneRef, {
-        authorizedDevices: merged.devices,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    return {
-      allowed: true,
-      devices: merged.devices,
-    };
-  });
-}
-
-export async function removeAdminDeviceSlot(
-  deviceIdToRemove?: string,
-  phoneAccounts?: AdminAccount[]
-): Promise<void> {
-  const targetDeviceId = deviceIdToRemove || getOrCreateDeviceId();
-  const lockRef = doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID);
-
-  try {
-    await runTransaction(db, async (tx) => {
-      const lockSnap = await tx.get(lockRef);
-      let nextDevices: AdminDeviceEntry[] = [];
-      if (lockSnap.exists()) {
-        const curDevices =
-          (lockSnap.data() as Omit<AdminDeviceLock, 'id'>).authorizedDevices ?? [];
-        const hasTarget = curDevices.some((d) => d.deviceId === targetDeviceId);
-        nextDevices = curDevices
-          .filter((d) => d.deviceId !== targetDeviceId)
-          .slice(0, MAX_ADMIN_DEVICES);
-        if (hasTarget) {
-          tx.update(lockRef, {
-            authorizedDevices: nextDevices,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      if (Array.isArray(phoneAccounts) && phoneAccounts.length > 0) {
-        for (const acc of phoneAccounts) {
-          if (acc.role !== 'super_admin') continue;
-          const curAccDevices = acc.authorizedDevices ?? [];
-          if (!curAccDevices.some((d) => d.deviceId === targetDeviceId) && !lockSnap.exists()) {
-            continue;
-          }
-          const accRef = doc(db, 'adminAccounts', acc.id);
-          const accDevices = lockSnap.exists()
-            ? nextDevices
-            : curAccDevices
-                .filter((d) => d.deviceId !== targetDeviceId)
-                .slice(0, MAX_ADMIN_DEVICES);
-          if (
-            curAccDevices.some((d) => d.deviceId === targetDeviceId) ||
-            curAccDevices.length !== accDevices.length
-          ) {
-            tx.update(accRef, {
-              authorizedDevices: accDevices,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-      }
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `adminDeviceLocks/${ADMIN_DEVICE_LOCK_DOC_ID}`);
-  }
-}
-
-export function subscribeAdminDeviceLock(
-  onData: (lock: AdminDeviceLock | null) => void,
-  onError?: (err: Error) => void
-) {
-  const path = `adminDeviceLocks/${ADMIN_DEVICE_LOCK_DOC_ID}`;
-  return onSnapshot(
-    doc(db, 'adminDeviceLocks', ADMIN_DEVICE_LOCK_DOC_ID),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
-      }
-      onData({
-        id: snap.id,
-        ...(snap.data() as Omit<AdminDeviceLock, 'id'>),
-      });
-    },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.GET, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
-    }
-  );
-}
-
-export function subscribeAllAdminAccounts(
-  onData: (items: AdminAccount[]) => void,
-  onError?: (err: Error) => void
-) {
-  const path = 'adminAccounts';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: AdminAccount[] = snapshot.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<AdminAccount, 'id'>),
-      }));
-      onData(items);
-    },
-    (error) => {
-      if (onError) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
-    }
-  );
-}
-
-export async function adminResetAdminPhonePassword(
-  accountId: string,
-  newPassword: string
-): Promise<void> {
-  const cleanPass = (newPassword || '').trim();
-  if (cleanPass.length < 4 || cleanPass.length > 64) {
-    throw new Error('አዲሱ የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
-  }
-  const path = `adminAccounts/${accountId}`;
-  try {
-    const accRef = doc(db, 'adminAccounts', accountId);
-    const snap = await getDoc(accRef);
-    if (!snap.exists()) {
-      throw new Error('የአስተዳዳሪው የስልክ መለያ አልተገኘም።');
-    }
-    const acc = snap.data() as Omit<AdminAccount, 'id'>;
-    const passwordSalt = generateRandomSalt();
-    const passwordHash = await hashAdminPassword(passwordSalt, acc.phoneKey, cleanPass);
-    await updateDoc(accRef, {
-      passwordSalt,
-      passwordHash,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function removeAdminPhoneAccount(
-  accountId: string,
-  googleUid?: string
-): Promise<void> {
-  const path = `adminAccounts/${accountId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'adminAccounts', accountId));
-    if (googleUid) {
-      batch.delete(doc(db, 'adminUidMap', googleUid));
-    }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
 // ============================================================================
 // STUDENT-TO-STUDENT REAL-TIME GROUP & INDIVIDUAL CHAT
 // ============================================================================
@@ -9778,5 +8979,783 @@ export async function updateStudentChatGroupMembers(input: {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+// ============================================================================
+// ADMIN 3-DAY STUDENT RESULT VISIBILITY RELEASE WINDOW
+// ============================================================================
+
+export function subscribeResultVisibilityConfig(
+  onData: (config: ResultVisibilityConfig | null) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'schoolSettings/resultVisibility';
+  return onSnapshot(
+    doc(db, 'schoolSettings', 'resultVisibility'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data() as Omit<ResultVisibilityConfig, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    }
+  );
+}
+
+export async function releaseStudentResultsFor3Days(
+  adminUid: string,
+  adminName: string,
+  options?: { requireCompleteOutOf100?: boolean; note?: string }
+): Promise<ResultVisibilityConfig> {
+  const path = 'schoolSettings/resultVisibility';
+  const nowMs = Date.now();
+  const durationDays = 3;
+  const expiresAtMs = nowMs + durationDays * 24 * 60 * 60 * 1000;
+  const cleanName = sanitizeText(adminName || 'ዋና አስተዳዳሪ', 120) || 'ዋና አስተዳዳሪ';
+  const cleanNote = sanitizeText(options?.note || '', 300);
+  const requireComplete = options?.requireCompleteOutOf100 !== false;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'schoolSettings', 'resultVisibility');
+      const snap = await tx.get(ref);
+      const baseData: Record<string, unknown> = {
+        enabled: true,
+        releasedAtMs: nowMs,
+        expiresAtMs,
+        durationDays,
+        requireCompleteOutOf100: requireComplete,
+        ...(cleanNote ? { note: cleanNote } : {}),
+        releasedByUid: adminUid,
+        releasedByName: cleanName,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(ref, baseData);
+      } else {
+        tx.set(ref, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+    return {
+      id: 'resultVisibility',
+      enabled: true,
+      releasedAtMs: nowMs,
+      expiresAtMs,
+      durationDays,
+      requireCompleteOutOf100: requireComplete,
+      ...(cleanNote ? { note: cleanNote } : {}),
+      releasedByUid: adminUid,
+      releasedByName: cleanName,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function closeStudentResultsVisibility(
+  adminUid: string,
+  adminName: string
+): Promise<void> {
+  const path = 'schoolSettings/resultVisibility';
+  const nowMs = Date.now();
+  const cleanName = sanitizeText(adminName || 'ዋና አስተዳዳሪ', 120) || 'ዋና አስተዳዳሪ';
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'schoolSettings', 'resultVisibility');
+      const snap = await tx.get(ref);
+      const prev = snap.exists() ? (snap.data() as Partial<ResultVisibilityConfig>) : {};
+      const baseData: Record<string, unknown> = {
+        enabled: false,
+        releasedAtMs: typeof prev.releasedAtMs === 'number' ? prev.releasedAtMs : nowMs,
+        expiresAtMs: nowMs,
+        durationDays: 3,
+        requireCompleteOutOf100:
+          typeof prev.requireCompleteOutOf100 === 'boolean'
+            ? prev.requireCompleteOutOf100
+            : true,
+        releasedByUid: adminUid,
+        releasedByName: cleanName,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(ref, baseData);
+      } else {
+        tx.set(ref, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================================
+// PARENT ACCOUNTS, FULL CHILD MONITORING, ADMIN/TEACHER COMMENTS & MONTHLY DUES
+// ============================================================================
+
+export function toParentSession(account: ParentAccount): ParentSession {
+  return {
+    uid: account.id,
+    phoneKey: account.phoneKey,
+    phone: account.phone,
+    fullName: account.fullName,
+    relationship: account.relationship,
+    email: account.email || '',
+    linkedStudentUids: Array.isArray(account.linkedStudentUids)
+      ? account.linkedStudentUids
+      : [],
+    status: account.status,
+  };
+}
+
+export async function registerParentAccount(input: {
+  phone: string;
+  password: string;
+  fullName: string;
+  relationship: ParentRelationship;
+  email?: string;
+  notes?: string;
+  childPhone: string;
+  childPin: string;
+}): Promise<{ parent: ParentAccount; child: StudentAccount }> {
+  // Verify the child first via their registered phone + PIN
+  let childAccount: StudentAccount;
+  try {
+    childAccount = await loginStudentWithPhone(input.childPhone, input.childPin, {
+      recordActivity: false,
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (rawMsg.includes('አልተመዘገበም')) {
+      throw new Error('የልጅዎ ስልክ ቁጥር በተማሪነት አልተመዘገበም። እባክዎ ትክክለኛውን የተማሪ ስልክ ቁጥር ያስገቡ።');
+    }
+    if (rawMsg.includes('የይለፍ ቃል')) {
+      throw new Error('የልጅዎ የይለፍ ቃል (PIN) ትክክል አይደለም። ከልጅዎ ጋር በመነጋገር ትክክለኛውን PIN ያስገቡ።');
+    }
+    throw err;
+  }
+
+  const clean = validateParentAccountPayload({
+    phone: input.phone,
+    password: input.password,
+    fullName: input.fullName,
+    relationship: input.relationship,
+    email: input.email,
+    notes: input.notes,
+    linkedStudentUids: [childAccount.id],
+    requirePassword: true,
+  });
+
+  const accountId = `par_${clean.phoneKey}`;
+  const path = `parentAccounts/${accountId}`;
+
+  try {
+    const docRef = doc(db, 'parentAccounts', accountId);
+    let existing;
+    try {
+      existing = await getDocFromServer(docRef);
+    } catch {
+      existing = await getDoc(docRef);
+    }
+    if (existing.exists()) {
+      throw new Error(
+        'ይህ የወላጅ ስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ «የወላጅ መግቢያ» የሚለውን በመምረጥ ይግቡ።'
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('አስቀድሞ ተመዝግቧል')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  const passwordSalt = generateRandomSalt();
+  const passwordHash = await hashStudentPassword(passwordSalt, clean.phoneKey, input.password);
+  const nowMs = Date.now();
+
+  const docData = {
+    phoneKey: clean.phoneKey,
+    phone: clean.phone,
+    passwordSalt,
+    passwordHash,
+    fullName: clean.fullName,
+    relationship: clean.relationship,
+    ...(clean.email ? { email: clean.email } : {}),
+    ...(clean.notes ? { notes: clean.notes } : {}),
+    linkedStudentUids: clean.linkedStudentUids,
+    status: 'active' as const,
+    lastLoginAtMs: nowMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'parentAccounts', accountId), docData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    parent: {
+      id: accountId,
+      phoneKey: clean.phoneKey,
+      phone: clean.phone,
+      passwordSalt,
+      passwordHash,
+      fullName: clean.fullName,
+      relationship: clean.relationship,
+      email: clean.email,
+      notes: clean.notes,
+      linkedStudentUids: clean.linkedStudentUids,
+      status: 'active',
+      lastLoginAtMs: nowMs,
+    },
+    child: childAccount,
+  };
+}
+
+export async function loginParentWithPhone(
+  phone: string,
+  password: string
+): Promise<ParentAccount> {
+  const phoneKey = normalizePhoneToKey(phone);
+  if (!password || password.length < 1) {
+    throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
+  }
+  const accountId = `par_${phoneKey}`;
+  const path = `parentAccounts/${accountId}`;
+
+  let snapData: Omit<ParentAccount, 'id'> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'parentAccounts', accountId));
+    if (snap.exists()) {
+      snapData = snap.data() as Omit<ParentAccount, 'id'>;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snapData) {
+    throw new Error(
+      'ይህ የወላጅ ስልክ ቁጥር ገና አልተመዘገበም። እባክዎ መጀመሪያ «አዲስ የወላጅ ምዝገባ» የሚለውን ይምረጡ።'
+    );
+  }
+
+  const computedHash = await hashStudentPassword(
+    snapData.passwordSalt,
+    snapData.phoneKey,
+    password
+  );
+  if (computedHash !== snapData.passwordHash) {
+    throw new Error('ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።');
+  }
+
+  if (snapData.status === 'suspended') {
+    throw new Error('ይህ የወላጅ መለያ በጊዜያዊነት ታግዷል። እባክዎ አስተዳዳሪውን ያነጋግሩ።');
+  }
+
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'parentAccounts', accountId), {
+      lastLoginAtMs: nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical login timestamp update
+  }
+
+  return {
+    id: accountId,
+    ...snapData,
+    lastLoginAtMs: nowMs,
+  };
+}
+
+export async function fetchParentAccountByUid(
+  parentUid: string
+): Promise<ParentAccount | null> {
+  if (!parentUid || !/^par_[0-9]{9,15}$/.test(parentUid)) return null;
+  const path = `parentAccounts/${parentUid}`;
+  try {
+    const snap = await getDoc(doc(db, 'parentAccounts', parentUid));
+    if (!snap.exists()) return null;
+    return {
+      id: snap.id,
+      ...(snap.data() as Omit<ParentAccount, 'id'>),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function linkChildToParentAccount(input: {
+  parentUid: string;
+  childPhone: string;
+  childPin: string;
+}): Promise<{ parent: ParentAccount; child: StudentAccount }> {
+  const child = await loginStudentWithPhone(input.childPhone, input.childPin, {
+    recordActivity: false,
+  });
+  const path = `parentAccounts/${input.parentUid}`;
+  let current: ParentAccount | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'parentAccounts', input.parentUid));
+    if (!snap.exists()) {
+      throw new Error('የወላጅ መለያው አልተገኘም።');
+    }
+    current = { id: snap.id, ...(snap.data() as Omit<ParentAccount, 'id'>) };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('አልተገኘም')) throw error;
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+  if (!current) {
+    throw new Error('የወላጅ መለያው አልተገኘም።');
+  }
+
+  const prevUids = Array.isArray(current.linkedStudentUids)
+    ? current.linkedStudentUids
+    : [];
+  if (prevUids.includes(child.id)) {
+    return { parent: current, child };
+  }
+  if (prevUids.length >= 10) {
+    throw new Error('ከ10 በላይ ተማሪዎችን በአንድ የወላጅ መለያ ማያያዝ አይቻልም።');
+  }
+  const nextUids = [...prevUids, child.id];
+
+  try {
+    await updateDoc(doc(db, 'parentAccounts', input.parentUid), {
+      linkedStudentUids: nextUids,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  return {
+    parent: {
+      ...current,
+      linkedStudentUids: nextUids,
+    },
+    child,
+  };
+}
+
+export async function fetchParentChildFullData(
+  studentUid: string
+): Promise<ParentChildFullData> {
+  if (!studentUid || !/^stu_[0-9]{9,15}$/.test(studentUid)) {
+    throw new Error('ትክክለኛ የተማሪ መለያ ያስፈልጋል።');
+  }
+
+  let studentAccount: StudentAccount | null = null;
+  try {
+    const accSnap = await getDoc(doc(db, 'studentAccounts', studentUid));
+    if (!accSnap.exists()) {
+      throw new Error('የተማሪው መረጃ አልተገኘም።');
+    }
+    studentAccount = {
+      id: accSnap.id,
+      ...(accSnap.data() as Omit<StudentAccount, 'id'>),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('አልተገኘም')) throw error;
+    handleFirestoreError(error, OperationType.GET, `studentAccounts/${studentUid}`);
+  }
+  if (!studentAccount) {
+    throw new Error('የተማሪው መረጃ አልተገኘም።');
+  }
+
+  const [
+    attSnap,
+    absSnap,
+    resSnap,
+    examSubSnap,
+    assignSnap,
+    assignSubSnap,
+    certSnap,
+    contribSnap,
+    paySubSnap,
+    alertSnap,
+    notifSnap,
+    commentSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(db, 'attendance'), where('studentUid', '==', studentUid), limit(250))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'attendance')
+    ),
+    getDocs(query(collection(db, 'absenceRequests'), where('studentUid', '==', studentUid), limit(60))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'absenceRequests')
+    ),
+    getDocs(query(collection(db, 'studentResults'), where('studentUid', '==', studentUid), limit(40))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'studentResults')
+    ),
+    getDocs(query(collection(db, 'examSubmissions'), where('studentUid', '==', studentUid), limit(100))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'examSubmissions')
+    ),
+    getDocs(query(collection(db, 'assignments'), where('status', '==', 'open'), limit(80))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'assignments')
+    ),
+    getDocs(query(collection(db, 'assignmentSubmissions'), where('studentUid', '==', studentUid), limit(100))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'assignmentSubmissions')
+    ),
+    getDocs(query(collection(db, 'studentCertificates'), where('studentUid', '==', studentUid), limit(30))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'studentCertificates')
+    ),
+    getDocs(query(collection(db, 'memberContributions'), where('studentUid', '==', studentUid), limit(120))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'memberContributions')
+    ),
+    getDocs(query(collection(db, 'paymentSubmissions'), where('studentUid', '==', studentUid), limit(80))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'paymentSubmissions')
+    ),
+    getDocs(query(collection(db, 'studentAlerts'), where('studentUid', '==', studentUid), limit(60))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'studentAlerts')
+    ),
+    getDocs(query(collection(db, 'studentNotifications'), where('isActive', '==', true), limit(50))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'studentNotifications')
+    ),
+    getDocs(query(collection(db, 'parentComments'), where('studentUid', '==', studentUid), limit(100))).catch((err) =>
+      handleFirestoreError(err, OperationType.LIST, 'parentComments')
+    ),
+  ]);
+
+  const childClass = normalizeClassLevel(studentAccount.ageGroup);
+
+  const attendance = attSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) }))
+    .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));
+
+  const absenceRequests = absSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<AbsenceRequest, 'id'>) }))
+    .sort((a, b) => b.absenceDate.localeCompare(a.absenceDate));
+
+  const annualResults = resSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentAnnualResult, 'id'>) }))
+    .sort((a, b) => b.academicYear.localeCompare(a.academicYear));
+
+  const examSubmissions = examSubSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<ExamSubmission, 'id'>) }))
+    .sort((a, b) => getMillis(b.submittedAt) - getMillis(a.submittedAt));
+
+  const assignments = assignSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }))
+    .filter((a) => a.classLevel === 'all' || a.classLevel === childClass)
+    .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+
+  const assignmentSubmissions = assignSubSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<AssignmentSubmission, 'id'>) }))
+    .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+
+  const certificates = certSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentCertificate, 'id'>) }))
+    .sort((a, b) => b.issuedDate.localeCompare(a.issuedDate));
+
+  const contributions = contribSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<MemberContribution, 'id'>) }))
+    .sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+
+  const paymentSubmissions = paySubSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentPaymentSubmission, 'id'>) }))
+    .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+
+  const studentAlerts = alertSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentAlert, 'id'>) }))
+    .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+
+  const studentNotifications = notifSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentNotification, 'id'>) }))
+    .filter(
+      (n) =>
+        (n.targetClassLevel === 'all' || n.targetClassLevel === childClass) &&
+        (n.targetDepartment === 'all' || n.targetDepartment === studentAccount.department)
+    )
+    .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+
+  const parentComments = commentSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<ParentComment, 'id'>) }))
+    .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+
+  return {
+    studentAccount,
+    attendance,
+    absenceRequests,
+    annualResults,
+    examSubmissions,
+    assignments,
+    assignmentSubmissions,
+    certificates,
+    contributions,
+    paymentSubmissions,
+    studentAlerts,
+    studentNotifications,
+    parentComments,
+  };
+}
+
+export function subscribeParentCommentsForStudent(
+  studentUid: string,
+  onData: (items: ParentComment[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 100
+) {
+  if (!studentUid || !/^stu_[0-9]{9,15}$/.test(studentUid)) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'parentComments';
+  const q = query(
+    collection(db, path),
+    where('studentUid', '==', studentUid),
+    limit(maxDocs)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ParentComment, 'id'>) }))
+        .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export function subscribeAllParentCommentsForStaff(
+  onData: (items: ParentComment[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 200
+) {
+  const path = 'parentComments';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ParentComment, 'id'>),
+      }));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function createParentComment(input: {
+  studentUid: string;
+  studentName: string;
+  classLevel: ClassLevelKey;
+  senderRole: ParentCommentSenderRole;
+  senderUid: string;
+  senderName: string;
+  category: ParentCommentCategory;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  staffEmails?: string[];
+}): Promise<string> {
+  const clean = validateParentCommentPayload(input);
+  const path = 'parentComments';
+  try {
+    const docRef = await addDoc(collection(db, path), {
+      ...clean,
+      isReadByParent: false,
+      parentReadAtMs: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function markParentCommentRead(commentId: string): Promise<void> {
+  if (!isValidIdString(commentId)) return;
+  const path = `parentComments/${commentId}`;
+  try {
+    await updateDoc(doc(db, 'parentComments', commentId), {
+      isReadByParent: true,
+      parentReadAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteParentComment(commentId: string): Promise<void> {
+  if (!isValidIdString(commentId)) return;
+  const path = `parentComments/${commentId}`;
+  try {
+    await deleteDoc(doc(db, 'parentComments', commentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeMonthlyDuesConfig(
+  onData: (config: MonthlyDuesConfig | null) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'schoolSettings/monthlyDues';
+  return onSnapshot(
+    doc(db, 'schoolSettings', 'monthlyDues'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data() as Omit<MonthlyDuesConfig, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function saveMonthlyDuesConfig(input: {
+  monthlyAmountEtb: number;
+  dueDayOfMonth: number;
+  reminderDaysBefore: number;
+  note?: string;
+  updatedByUid: string;
+  updatedByName: string;
+}): Promise<MonthlyDuesConfig> {
+  const clean = validateMonthlyDuesConfigPayload(input);
+  const path = 'schoolSettings/monthlyDues';
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'schoolSettings', 'monthlyDues');
+      const snap = await tx.get(ref);
+      const baseData: Record<string, unknown> = {
+        monthlyAmountEtb: clean.monthlyAmountEtb,
+        dueDayOfMonth: clean.dueDayOfMonth,
+        reminderDaysBefore: clean.reminderDaysBefore,
+        ...(clean.note ? { note: clean.note } : {}),
+        updatedByUid: input.updatedByUid,
+        updatedByName: clean.updatedByName,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(ref, baseData);
+      } else {
+        tx.set(ref, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+    return {
+      id: 'monthlyDues',
+      monthlyAmountEtb: clean.monthlyAmountEtb,
+      dueDayOfMonth: clean.dueDayOfMonth,
+      reminderDaysBefore: clean.reminderDaysBefore,
+      ...(clean.note ? { note: clean.note } : {}),
+      updatedByUid: input.updatedByUid,
+      updatedByName: clean.updatedByName,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function dispatchMonthlyDueReminders(params: {
+  senderUid: string;
+  senderName: string;
+  students: StudentAccount[];
+  contributions: MemberContribution[];
+  paymentSubmissions: StudentPaymentSubmission[];
+  config: MonthlyDuesConfig | null;
+}): Promise<{ sentCount: number; alreadyPaidCount: number; skippedCount: number }> {
+  const approvedStudents = params.students.filter((s) => s.status === 'approved');
+  let sentCount = 0;
+  let alreadyPaidCount = 0;
+  let skippedCount = 0;
+
+  for (const stu of approvedStudents) {
+    const stuContribs = params.contributions.filter((c) => c.studentUid === stu.id);
+    const stuSubs = params.paymentSubmissions.filter((p) => p.studentUid === stu.id);
+    const status = computeMonthlyPaymentReminderStatus({
+      contributions: stuContribs,
+      paymentSubmissions: stuSubs,
+      config: params.config,
+    });
+
+    if (status.paidContribution || status.pendingSubmission) {
+      alreadyPaidCount += 1;
+      continue;
+    }
+
+    if (!status.shouldNotifyAdvance) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const countdownText =
+      status.daysUntilDue > 0
+        ? `መክፈያ ቀኑ ሊደርስ ${status.daysUntilDue} ቀን ብቻ ቀርቶታል (${status.dueDateEthAm})።`
+        : status.daysUntilDue === 0
+        ? `ዛሬ (${status.dueDateEthAm}) የመጨረሻ የመክፈያ ቀን ነው።`
+        : `የመክፈያ ቀኑ (${status.dueDateEthAm}) ከ${Math.abs(status.daysUntilDue)} ቀን በፊት አልፏል።`;
+
+    await createStudentAlert(params.senderUid, {
+      studentUid: stu.id,
+      alertType: 'monthly_due_reminder',
+      title: `የ${status.targetMonthName} ወርሃዊ ክፍያ ማሳሰቢያ (${status.monthlyAmountEtb} ብር)`,
+      message: `ውድ ወላጅ እና ${stu.fullName}፣ የ${status.targetMonthLabelAm} ወርሃዊ የአባልነት መዋጮ (${status.monthlyAmountEtb.toLocaleString()} ብር) ${countdownText}`,
+      priority: 'urgent',
+      senderDepartment: 'finance_property',
+      senderName: params.senderName || 'የፋይናንስ ክፍል',
+      relatedId: `due_${status.targetEthYear}_${status.targetEthMonth}`,
+      isRead: false,
+    });
+    sentCount += 1;
+  }
+
+  return { sentCount, alreadyPaidCount, skippedCount };
+}
+
 
 

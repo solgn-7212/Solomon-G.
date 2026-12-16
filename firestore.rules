@@ -28,7 +28,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // Single Super Admin ("1 ዋና አስተዳዳሪ") who oversees the entire Sunday School, Client Admins, and all 7 departments
+    // Single Sunday School Admin who oversees the entire Sunday School and all 7 departments
     function isBootstrappedAdmin() {
       return isEmailVerified() &&
         'email' in request.auth.token &&
@@ -36,16 +36,8 @@ service cloud.firestore {
         request.auth.token.email.lower() == 'solgn721@gmail.com';
     }
 
-    // Approved Client Admin ("Client አስተዳዳሪ") activated by Super Admin via /adminUidMap/{uid}
-    function isApprovedClientAdmin() {
-      return isEmailVerified() &&
-        exists(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)).data.status == 'approved' &&
-        get(/databases/$(database)/documents/adminUidMap/$(request.auth.uid)).data.role == 'client_admin';
-    }
-
     function isAnyActiveAdmin() {
-      return isBootstrappedAdmin() || isApprovedClientAdmin();
+      return isBootstrappedAdmin();
     }
 
     function isAdmin() {
@@ -64,7 +56,7 @@ service cloud.firestore {
       ];
     }
 
-    // Strict Department Staff Access: Active Admin (Super or approved Client Admin) or explicitly assigned staff of THIS exact department
+    // Strict Department Staff Access: Active Admin or explicitly assigned staff of THIS exact department
     function isDeptStaff(dept) {
       return isAnyActiveAdmin() || (
         isEmailVerified() &&
@@ -651,7 +643,7 @@ service cloud.firestore {
         isValidId(data.studentUid) &&
         data.alertType in [
           'welcome', 'upcoming_exam', 'missing_attendance',
-          'payment_approved', 'payment_rejected', 'custom'
+          'payment_approved', 'payment_rejected', 'monthly_due_reminder', 'custom'
         ] &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
         data.message is string && data.message.size() >= 4 && data.message.size() <= 2000 &&
@@ -782,6 +774,29 @@ service cloud.firestore {
         isValidId(data.authorId) &&
         isValidStaffEmailList(data.staffEmails) &&
         data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidResultVisibilitySetting(data) {
+      return data.keys().hasAll([
+          'enabled', 'releasedAtMs', 'expiresAtMs', 'durationDays',
+          'requireCompleteOutOf100', 'releasedByUid', 'releasedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'enabled', 'releasedAtMs', 'expiresAtMs', 'durationDays',
+          'requireCompleteOutOf100', 'note', 'releasedByUid', 'releasedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.enabled is bool &&
+        (data.releasedAtMs is int || data.releasedAtMs is float) && data.releasedAtMs >= 0 &&
+        (data.expiresAtMs is int || data.expiresAtMs is float) && data.expiresAtMs >= 0 &&
+        (data.durationDays is int || data.durationDays is float) && data.durationDays >= 1 && data.durationDays <= 30 &&
+        data.requireCompleteOutOf100 is bool &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+        isValidId(data.releasedByUid) &&
+        data.releasedByName is string && data.releasedByName.size() >= 1 && data.releasedByName.size() <= 120 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1388,91 +1403,6 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidAdminDeviceEntry(entry) {
-      return entry is map &&
-        entry.keys().hasAll(['deviceId', 'label', 'registeredAt', 'lastSeenAt']) &&
-        entry.keys().hasOnly(['deviceId', 'label', 'registeredAt', 'lastSeenAt']) &&
-        isValidId(entry.deviceId) &&
-        entry.deviceId.size() >= 6 && entry.deviceId.size() <= 80 &&
-        entry.label is string && entry.label.size() >= 2 && entry.label.size() <= 80 &&
-        entry.registeredAt is string && entry.registeredAt.size() >= 10 && entry.registeredAt.size() <= 40 &&
-        entry.lastSeenAt is string && entry.lastSeenAt.size() >= 10 && entry.lastSeenAt.size() <= 40;
-    }
-
-    function isValidAdminDeviceList(devices) {
-      return devices is list &&
-        devices.size() <= 2 &&
-        (devices.size() == 0 || isValidAdminDeviceEntry(devices[0])) &&
-        (devices.size() <= 1 || isValidAdminDeviceEntry(devices[1]));
-    }
-
-    function isValidAdminAccount(data) {
-      return data.keys().hasAll([
-          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
-          'fullName', 'baptismalName', 'role', 'status',
-          'ownerEmail', 'authorizedDevices', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
-          'fullName', 'baptismalName', 'role', 'status',
-          'ownerEmail', 'phoneVerified', 'googleUid', 'googleEmail',
-          'assignedScope', 'approvedByUid', 'rejectionReason',
-          'authorizedDevices', 'createdAt', 'updatedAt'
-        ]) &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
-        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
-        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
-        data.passwordHash is string && data.passwordHash.size() == 64 &&
-        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
-        data.baptismalName is string && data.baptismalName.size() <= 100 &&
-        data.role in ['super_admin', 'client_admin'] &&
-        data.status in ['pending', 'approved', 'rejected', 'disabled'] &&
-        data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160 &&
-        (!('phoneVerified' in data) || data.phoneVerified is bool) &&
-        (!('googleUid' in data) || (data.googleUid is string && data.googleUid.size() <= 128 && (data.googleUid == '' || isValidId(data.googleUid)))) &&
-        (!('googleEmail' in data) || (data.googleEmail is string && data.googleEmail.size() <= 160)) &&
-        (!('assignedScope' in data) || data.assignedScope == 'all' || isOfficialDept(data.assignedScope)) &&
-        (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128 && (data.approvedByUid == '' || isValidId(data.approvedByUid)))) &&
-        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400)) &&
-        isValidAdminDeviceList(data.authorizedDevices) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidAdminUidMap(data) {
-      return data.keys().hasAll([
-          'accountId', 'phoneKey', 'fullName', 'role',
-          'status', 'assignedScope', 'approvedByUid', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'accountId', 'phoneKey', 'fullName', 'role',
-          'status', 'assignedScope', 'approvedByUid', 'createdAt', 'updatedAt'
-        ]) &&
-        data.accountId is string && data.accountId.matches('^adm_[0-9]{9,15}$') &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
-        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
-        data.role == 'client_admin' &&
-        data.status in ['pending', 'approved', 'rejected', 'disabled'] &&
-        (data.assignedScope == 'all' || isOfficialDept(data.assignedScope)) &&
-        isValidId(data.approvedByUid) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidAdminDeviceLock(data) {
-      return data.keys().hasAll([
-          'ownerEmail', 'authorizedDevices', 'maxDevices', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerEmail', 'authorizedDevices', 'maxDevices', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 160 &&
-        isValidAdminDeviceList(data.authorizedDevices) &&
-        data.maxDevices == 2 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
     function isValidStudentChatRoom(data) {
       return data.keys().hasAll([
           'roomType', 'title', 'description', 'classScope', 'isOpenToClass',
@@ -1548,6 +1478,86 @@ service cloud.firestore {
         (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 120)) &&
         (!('editedAtMs' in data) || ((data.editedAtMs is int || data.editedAtMs is float) && data.editedAtMs >= 0)) &&
         (!('reactions' in data) || (data.reactions is map && data.reactions.keys().size() <= 10)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParentAccount(data) {
+      return data.keys().hasAll([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'fullName', 'relationship', 'linkedStudentUids', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids',
+          'status', 'lastLoginAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() == 64 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.relationship in ['father', 'mother', 'guardian', 'other'] &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.linkedStudentUids is list &&
+        data.linkedStudentUids.size() >= 1 &&
+        data.linkedStudentUids.size() <= 10 &&
+        data.linkedStudentUids[0] is string &&
+        data.linkedStudentUids[0].matches('^stu_[0-9]{9,15}$') &&
+        data.status in ['active', 'suspended'] &&
+        (!('lastLoginAtMs' in data) || ((data.lastLoginAtMs is int || data.lastLoginAtMs is float) && data.lastLoginAtMs >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParentComment(data) {
+      return data.keys().hasAll([
+          'studentUid', 'studentName', 'classLevel', 'senderRole',
+          'senderUid', 'senderName', 'category', 'priority',
+          'title', 'message', 'isReadByParent', 'parentReadAtMs',
+          'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentUid', 'studentName', 'classLevel', 'senderRole',
+          'senderUid', 'senderName', 'category', 'priority',
+          'title', 'message', 'isReadByParent', 'parentReadAtMs',
+          'staffEmails', 'createdAt', 'updatedAt'
+        ]) &&
+        data.studentUid is string && data.studentUid.matches('^stu_[0-9]{9,15}$') &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        isValidClassLevel(data.classLevel) &&
+        data.senderRole in ['admin', 'teacher'] &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.category in ['academic', 'behavior', 'attendance', 'spiritual', 'general'] &&
+        data.priority in ['normal', 'urgent'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 3 && data.message.size() <= 2500 &&
+        data.isReadByParent is bool &&
+        (data.parentReadAtMs is int || data.parentReadAtMs is float) && data.parentReadAtMs >= 0 &&
+        isValidStaffEmailList(data.staffEmails) &&
+        data.staffEmails.size() >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyDuesSetting(data) {
+      return data.keys().hasAll([
+          'monthlyAmountEtb', 'dueDayOfMonth', 'reminderDaysBefore',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'monthlyAmountEtb', 'dueDayOfMonth', 'reminderDaysBefore', 'note',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        (data.monthlyAmountEtb is int || data.monthlyAmountEtb is float) && data.monthlyAmountEtb >= 1 && data.monthlyAmountEtb <= 100000 &&
+        (data.dueDayOfMonth is int || data.dueDayOfMonth is float) && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 30 &&
+        (data.reminderDaysBefore is int || data.reminderDaysBefore is float) && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 15 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -3141,118 +3151,6 @@ service cloud.firestore {
       allow delete: if isValidId(submissionId) && isAnyActiveAdmin();
     }
 
-    match /adminAccounts/{accountId} {
-      allow get: if isValidId(accountId) && (
-        isBootstrappedAdmin() ||
-        accountId.matches('^adm_[0-9]{9,15}$')
-      );
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(accountId) &&
-        isValidAdminAccount(incoming()) &&
-        accountId == ('adm_' + incoming().phoneKey) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          (
-            isBootstrappedAdmin() &&
-            incoming().role == 'super_admin' &&
-            incoming().status == 'approved' &&
-            incoming().ownerEmail == request.auth.token.email.lower()
-          ) ||
-          (
-            isEmailVerified() &&
-            !isBootstrappedAdmin() &&
-            incoming().role == 'client_admin' &&
-            incoming().status == 'pending' &&
-            incoming().phoneVerified == true &&
-            incoming().googleUid == request.auth.uid &&
-            incoming().googleEmail == request.auth.token.email.lower() &&
-            incoming().ownerEmail == request.auth.token.email.lower() &&
-            incoming().approvedByUid == '' &&
-            incoming().rejectionReason == '' &&
-            incoming().authorizedDevices.size() == 0
-          )
-        );
-      allow update: if isValidId(accountId) &&
-        isValidAdminAccount(incoming()) &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().phone == existing().phone &&
-        incoming().role == existing().role &&
-        incoming().ownerEmail == existing().ownerEmail &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          (
-            isBootstrappedAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'passwordSalt', 'passwordHash', 'authorizedDevices',
-              'status', 'fullName', 'baptismalName', 'assignedScope',
-              'approvedByUid', 'rejectionReason', 'updatedAt'
-            ])
-          ) ||
-          (
-            isApprovedClientAdmin() &&
-            existing().role == 'client_admin' &&
-            existing().status == 'approved' &&
-            existing().googleUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'authorizedDevices', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(accountId) && isBootstrappedAdmin();
-    }
-
-    match /adminUidMap/{uid} {
-      allow get: if isValidId(uid) && (
-        isBootstrappedAdmin() ||
-        (isEmailVerified() && request.auth.uid == uid)
-      );
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(uid) &&
-        isBootstrappedAdmin() &&
-        isValidAdminUidMap(incoming()) &&
-        incoming().approvedByUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(uid) &&
-        isBootstrappedAdmin() &&
-        isValidAdminUidMap(incoming()) &&
-        incoming().accountId == existing().accountId &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().approvedByUid == request.auth.uid &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'fullName', 'status', 'assignedScope', 'approvedByUid', 'updatedAt'
-        ]);
-      allow delete: if isValidId(uid) && isBootstrappedAdmin();
-    }
-
-    match /adminDeviceLocks/{lockId} {
-      allow get: if isValidId(lockId) && isBootstrappedAdmin();
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(lockId) &&
-        lockId == 'primary_super_admin' &&
-        isBootstrappedAdmin() &&
-        isValidAdminDeviceLock(incoming()) &&
-        incoming().ownerEmail == request.auth.token.email.lower() &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(lockId) &&
-        lockId == 'primary_super_admin' &&
-        isBootstrappedAdmin() &&
-        isValidAdminDeviceLock(incoming()) &&
-        incoming().ownerEmail == existing().ownerEmail &&
-        incoming().maxDevices == existing().maxDevices &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'authorizedDevices', 'updatedAt'
-        ]);
-      allow delete: if isValidId(lockId) && lockId == 'primary_super_admin' && isBootstrappedAdmin();
-    }
-
     match /studentChatRooms/{roomId} {
       allow get: if isValidId(roomId) && (
         resource == null ||
@@ -3399,6 +3297,160 @@ service cloud.firestore {
       allow delete: if isValidId(messageId) && (
         isAnyActiveAdmin() ||
         isApprovedStudentUid(existing().senderUid)
+      );
+    }
+
+    match /schoolSettings/{settingId} {
+      allow get: if settingId in ['resultVisibility', 'monthlyDues'];
+      allow list: if isAnyActiveAdmin();
+      allow create: if (
+        settingId == 'resultVisibility' &&
+        isAnyActiveAdmin() &&
+        isValidResultVisibilitySetting(incoming()) &&
+        incoming().releasedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time
+      ) || (
+        settingId == 'monthlyDues' &&
+        (isAnyActiveAdmin() || isDeptStaff('finance_property')) &&
+        isValidMonthlyDuesSetting(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time
+      );
+      allow update: if (
+        settingId == 'resultVisibility' &&
+        isAnyActiveAdmin() &&
+        isValidResultVisibilitySetting(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().releasedByUid == request.auth.uid
+      ) || (
+        settingId == 'monthlyDues' &&
+        (isAnyActiveAdmin() || isDeptStaff('finance_property')) &&
+        isValidMonthlyDuesSetting(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid
+      );
+      allow delete: if settingId in ['resultVisibility', 'monthlyDues'] && isBootstrappedAdmin();
+    }
+
+    match /parentAccounts/{accountId} {
+      allow get: if isValidId(accountId);
+      allow list: if isAnyActiveAdmin();
+      allow create: if isValidId(accountId) &&
+        isValidParentAccount(incoming()) &&
+        accountId == ('par_' + incoming().phoneKey) &&
+        incoming().status == 'active' &&
+        exists(/databases/$(database)/documents/studentAccounts/$(incoming().linkedStudentUids[0])) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(accountId) &&
+        isValidParentAccount(incoming()) &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().phone == existing().phone &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAnyActiveAdmin() &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAnyActiveAdmin() &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'active' &&
+            incoming().status == 'active' &&
+            incoming().passwordSalt == existing().passwordSalt &&
+            incoming().passwordHash == existing().passwordHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids', 'lastLoginAtMs', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'active' &&
+            incoming().status == 'active' &&
+            incoming().linkedStudentUids == existing().linkedStudentUids &&
+            incoming().fullName == existing().fullName &&
+            incoming().relationship == existing().relationship &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(accountId) && isAnyActiveAdmin();
+    }
+
+    match /parentComments/{commentId} {
+      allow get: if isValidId(commentId) && (
+        isAnyActiveAdmin() ||
+        isTeacher() ||
+        (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid)) ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$')
+      );
+      allow list: if isAnyActiveAdmin() ||
+        isTeacher() ||
+        (existing().senderUid >= 'tea_0' && existing().senderUid < 'tea_:') ||
+        (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:');
+      allow create: if isValidId(commentId) &&
+        isValidParentComment(incoming()) &&
+        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
+        incoming().isReadByParent == false &&
+        incoming().parentReadAtMs == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAnyActiveAdmin() && incoming().senderRole == 'admin' && incoming().senderUid == request.auth.uid) ||
+          (isTeacher() && incoming().senderRole == 'teacher' && incoming().senderUid == request.auth.uid) ||
+          (incoming().senderRole == 'teacher' && isApprovedPhoneTeacher(incoming().senderUid))
+        );
+      allow update: if isValidId(commentId) &&
+        isValidParentComment(incoming()) &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().studentName == existing().studentName &&
+        incoming().classLevel == existing().classLevel &&
+        incoming().senderRole == existing().senderRole &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().senderName == existing().senderName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().studentUid.matches('^stu_[0-9]{9,15}$') &&
+            incoming().category == existing().category &&
+            incoming().priority == existing().priority &&
+            incoming().title == existing().title &&
+            incoming().message == existing().message &&
+            incoming().isReadByParent == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isReadByParent', 'parentReadAtMs', 'updatedAt'
+            ])
+          ) ||
+          (
+            (
+              isAnyActiveAdmin() ||
+              (isTeacher() && existing().senderUid == request.auth.uid) ||
+              (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'category', 'priority', 'title', 'message', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(commentId) && (
+        isAnyActiveAdmin() ||
+        (isTeacher() && existing().senderUid == request.auth.uid) ||
+        (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid))
       );
     }
   }

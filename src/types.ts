@@ -548,6 +548,7 @@ export type StudentAlertType =
   | 'missing_attendance'
   | 'payment_approved'
   | 'payment_rejected'
+  | 'monthly_due_reminder'
   | 'custom';
 
 export interface StudentAlert {
@@ -1089,71 +1090,6 @@ export interface PaymentTransactionLock {
   updatedAt?: Timestamp | string;
 }
 
-export interface AdminDeviceEntry {
-  deviceId: string;
-  label: string;
-  registeredAt: string;
-  lastSeenAt: string;
-}
-
-export type AdminRole = 'super_admin' | 'client_admin';
-export type AdminAccountStatus = 'pending' | 'approved' | 'rejected' | 'disabled';
-
-export interface AdminAccount {
-  id: string; // adm_{phoneKey}
-  phoneKey: string;
-  phone: string;
-  passwordSalt: string;
-  passwordHash: string;
-  fullName: string;
-  baptismalName: string;
-  role: AdminRole;
-  status: AdminAccountStatus;
-  ownerEmail: string;
-  phoneVerified?: boolean;
-  googleUid?: string;
-  googleEmail?: string;
-  assignedScope?: 'all' | OfficialDepartment;
-  approvedByUid?: string;
-  rejectionReason?: string;
-  authorizedDevices: AdminDeviceEntry[];
-  createdAt?: Timestamp | string;
-  updatedAt?: Timestamp | string;
-}
-
-export interface AdminUidMapEntry {
-  id: string; // Firebase Auth UID of approved client admin
-  accountId: string; // adm_{phoneKey}
-  phoneKey: string;
-  fullName: string;
-  role: 'client_admin';
-  status: AdminAccountStatus;
-  assignedScope: 'all' | OfficialDepartment;
-  approvedByUid: string;
-  createdAt?: Timestamp | string;
-  updatedAt?: Timestamp | string;
-}
-
-export interface AdminDeviceLock {
-  id: string; // primary_super_admin
-  ownerEmail: string;
-  authorizedDevices: AdminDeviceEntry[];
-  maxDevices: number;
-  createdAt?: Timestamp | string;
-  updatedAt?: Timestamp | string;
-}
-
-export interface AdminPhoneSession {
-  uid: string;
-  phoneKey: string;
-  phone: string;
-  fullName: string;
-  baptismalName: string;
-  role: AdminRole;
-  assignedScope?: 'all' | OfficialDepartment;
-  status: AdminAccountStatus;
-}
-
 export type StudentChatRoomType = 'group' | 'direct';
 
 export interface StudentChatRoom {
@@ -1201,4 +1137,102 @@ export interface StudentChatMessage {
   updatedAt?: Timestamp | string;
 }
 
+export interface ResultVisibilityConfig {
+  id: string;
+  enabled: boolean;
+  releasedAtMs: number;
+  expiresAtMs: number;
+  durationDays: number;
+  requireCompleteOutOf100: boolean;
+  note?: string;
+  releasedByUid: string;
+  releasedByName: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
 
+export type ParentRelationship = 'father' | 'mother' | 'guardian' | 'other';
+export type ParentAccountStatus = 'active' | 'suspended';
+
+export interface ParentAccount {
+  id: string; // 'par_' + phoneKey
+  phoneKey: string;
+  phone: string;
+  passwordSalt: string;
+  passwordHash: string;
+  fullName: string;
+  relationship: ParentRelationship;
+  email?: string;
+  notes?: string;
+  linkedStudentUids: string[];
+  status: ParentAccountStatus;
+  lastLoginAtMs?: number;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface ParentSession {
+  uid: string;
+  phoneKey: string;
+  phone: string;
+  fullName: string;
+  relationship: ParentRelationship;
+  email?: string;
+  linkedStudentUids: string[];
+  status: ParentAccountStatus;
+}
+
+export type ParentCommentSenderRole = 'admin' | 'teacher';
+export type ParentCommentCategory =
+  | 'academic'
+  | 'behavior'
+  | 'attendance'
+  | 'spiritual'
+  | 'general';
+
+export interface ParentComment {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  classLevel: ClassLevelKey;
+  senderRole: ParentCommentSenderRole;
+  senderUid: string;
+  senderName: string;
+  category: ParentCommentCategory;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  isReadByParent: boolean;
+  parentReadAtMs: number;
+  staffEmails: string[];
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface MonthlyDuesConfig {
+  id: string;
+  monthlyAmountEtb: number;
+  dueDayOfMonth: number; // Ethiopian month day (1-30)
+  reminderDaysBefore: number; // default 5
+  note?: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface ParentChildFullData {
+  studentAccount: StudentAccount;
+  attendance: AttendanceRecord[];
+  absenceRequests: AbsenceRequest[];
+  annualResults: StudentAnnualResult[];
+  examSubmissions: ExamSubmission[];
+  assignments: Assignment[];
+  assignmentSubmissions: AssignmentSubmission[];
+  certificates: StudentCertificate[];
+  contributions: MemberContribution[];
+  paymentSubmissions: StudentPaymentSubmission[];
+  studentAlerts: StudentAlert[];
+  studentNotifications: StudentNotification[];
+  parentComments: ParentComment[];
+}

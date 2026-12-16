@@ -1,43 +1,25 @@
 import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  Ban,
   Check,
-  CheckCircle2,
   Copy,
   KeyRound,
-  Laptop,
   Lock,
-  Phone,
-  Shield,
-  ShieldCheck,
-  Trash2,
   Unlock,
-  UserPlus,
-  XCircle,
 } from 'lucide-react';
 import { DEPT_WORKSPACE_CONFIGS, SEVEN_DEPARTMENT_KEYS } from '../../data/departmentWorkspaces';
 import { pickLang } from '../../data/translations';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../../firebase';
 import {
   addDepartmentMember,
-  adminResetAdminPhonePassword,
-  approveClientAdminAccount,
   approveDeptAccessRequest,
   clearDepartmentPasscode,
-  registerAdminWithPhone,
-  rejectClientAdminAccount,
   rejectDeptAccessRequest,
-  removeAdminPhoneAccount,
   removeAdminRecord,
-  removeClientAdminDeviceSlot,
   removeDepartmentMember,
-  setClientAdminAccountStatus,
   setDepartmentPasscode,
 } from '../../services/firestoreService';
 import {
-  AdminAccount,
-  AdminDeviceLock,
   AdminRecord,
   DepartmentLock,
   DepartmentMember,
@@ -45,7 +27,6 @@ import {
   Language,
   OfficialDepartment,
 } from '../../types';
-import { getOrCreateDeviceId, MAX_ADMIN_DEVICES } from '../../utils/deviceLock';
 
 interface AdminDepartmentsAccessSectionProps {
   lang: Language;
@@ -54,15 +35,6 @@ interface AdminDepartmentsAccessSectionProps {
   departmentMembers: DepartmentMember[];
   departmentLocks: DepartmentLock[];
   deptAccessRequests: DeptAccessRequest[];
-  adminDeviceLock?: AdminDeviceLock | null;
-  adminAccounts?: AdminAccount[];
-  onRegisterAdminPhone?: (input: {
-    fullName: string;
-    baptismalName?: string;
-    phone: string;
-    password: string;
-  }) => Promise<AdminAccount>;
-  onRemoveAdminDevice?: (deviceId: string) => Promise<void>;
   onOpenDeptPortal: (dept: OfficialDepartment) => void;
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
@@ -75,10 +47,6 @@ export function AdminDepartmentsAccessSection({
   departmentMembers,
   departmentLocks,
   deptAccessRequests,
-  adminDeviceLock = null,
-  adminAccounts = [],
-  onRegisterAdminPhone,
-  onRemoveAdminDevice,
   onOpenDeptPortal,
   onNotice,
   onError,
@@ -94,15 +62,6 @@ export function AdminDepartmentsAccessSection({
   const [copiedDeptLink, setCopiedDeptLink] = useState<OfficialDepartment | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  const [newAdmFullName, setNewAdmFullName] = useState('');
-  const [newAdmBaptismal, setNewAdmBaptismal] = useState('');
-  const [newAdmPhone, setNewAdmPhone] = useState('');
-  const [newAdmPassword, setNewAdmPassword] = useState('');
-  const [resetPassDrafts, setResetPassDrafts] = useState<Record<string, string>>({});
-
-  const currentDeviceId = getOrCreateDeviceId();
-  const authorizedDevices = adminDeviceLock?.authorizedDevices ?? [];
 
   const pendingDeptRequests = deptAccessRequests.filter((r) => r.status === 'pending');
 
@@ -216,511 +175,25 @@ export function AdminDepartmentsAccessSection({
           ❖ 1 ዋና አስተዳዳሪ እና የ7ቱ ክፍላት ጥብቅ መዳረሻ (Strict Isolation)
         </h2>
         <p className="text-xs text-[#4A3E31] mt-1 leading-relaxed">
-          ሁሉንም ነገር የሚያይ <strong>1 ዋና አስተዳዳሪ (Super Admin)</strong> ብቻ ነው። የ7ቱ ክፍላት
-          አገልጋዮች/አስተዳዳሪዎች በGoogle መለያቸው እና በክፍሉ ሚስጥራዊ ኮድ (Passcode) ወደ{' '}
-          <strong>የራሳቸው ክፍል ብቻ</strong> ይገባሉ፤ አንዱ የአንዱን ክፍል Access ማድረግ አይችልም።
+          ሁሉንም ነገር የሚያይ <strong>1 ዋና አስተዳዳሪ</strong> ብቻ ነው። የ7ቱ ክፍላት አገልጋዮች/አስተዳዳሪዎች
+          በGoogle መለያቸው እና በክፍሉ ሚስጥራዊ ኮድ (Passcode) ወደ <strong>የራሳቸው ክፍል ብቻ</strong> ይገባሉ፤
+          አንዱ የአንዱን ክፍል Access ማድረግ አይችልም።
         </p>
       </div>
 
-      {/* Single Super Admin Card */}
+      {/* Single Primary Admin Card */}
       <div className="bg-[#FBF4E2] border border-[#0B53A6]/40 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-xs font-bold text-[#8B1E1E]">
-            ❖ 1 ዋና አስተዳዳሪ (Single Super Admin — ሁሉንም የሚያይ)
+            ❖ ዋና አስተዳዳሪ (ሁሉንም የሚያይ)
           </p>
           <p className="text-base font-bold text-[#0B53A6]">ዋናው የሰንበት ት/ቤት አስተዳዳሪ</p>
           <p className="text-xs font-mono text-[#1F1915]">{BOOTSTRAPPED_ADMIN_EMAIL}</p>
         </div>
         <span className="text-xs font-semibold text-[#0B53A6] whitespace-nowrap shrink-0">
-          ሁሉንም 7 ክፍላት የሚቆጣጠር ዋና አስተዳዳሪ
+          ሁሉንም 7 ክፍላት የሚቆጣጠር አስተዳዳሪ
         </span>
       </div>
-
-      {/* Strict 2-Device Limit Card */}
-      <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 bg-[#FDF1D6]/75 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Laptop className="w-4 h-4 text-[#0B53A6]" />
-            <h3 className="text-sm font-bold text-[#0B53A6]">
-              ❖ የተፈቀዱ የአስተዳዳሪ መሣሪያዎች ({authorizedDevices.length}/{MAX_ADMIN_DEVICES})
-            </h3>
-          </div>
-          <span className="text-xs font-semibold text-[#8B1E1E]">
-            ከ{MAX_ADMIN_DEVICES} መሣሪያ በላይ መክፈት ወይም መሥራት አይቻልም
-          </span>
-        </div>
-        <div className="p-4 space-y-3">
-          {authorizedDevices.length === 0 ? (
-            <p className="text-xs text-[#5C4E3D]">ገና የተመዘገበ መሣሪያ የለም።</p>
-          ) : (
-            <div className="divide-y divide-[#DFCFAF] border border-[#DFCFAF] rounded-lg bg-white">
-              {authorizedDevices.map((dev, idx) => {
-                const isCurrent = dev.deviceId === currentDeviceId;
-                return (
-                  <div
-                    key={dev.deviceId}
-                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <p className="font-bold text-[#1F1915] flex items-center gap-2 flex-wrap">
-                        <span>
-                          መሣሪያ #{idx + 1} · {dev.label}
-                        </span>
-                        {isCurrent && (
-                          <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
-                            ይህ መሣሪያ
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-[11px] font-mono text-[#5C4E3D]">
-                        የተመዘገበበት፡ {dev.registeredAt.slice(0, 16).replace('T', ' ')} · መጨረሻ የታየበት፡{' '}
-                        {dev.lastSeenAt.slice(0, 16).replace('T', ' ')}
-                      </p>
-                    </div>
-                    {onRemoveAdminDevice && (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={async () => {
-                          setSaving(true);
-                          try {
-                            await onRemoveAdminDevice(dev.deviceId);
-                            onNotice(
-                              isCurrent
-                                ? 'ይህ መሣሪያ ከአስተዳዳሪ ዝርዝር ወጥቷል።'
-                                : `«${dev.label}» ከተፈቀዱ መሣሪያዎች ተወግዷል።`
-                            );
-                          } catch (err) {
-                            onError(err instanceof Error ? err.message : 'መሣሪያውን ማስወገድ አልተቻለም።');
-                          } finally {
-                            setSaving(false);
-                          }
-                        }}
-                        className="px-3 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{isCurrent ? 'ውጣ እና አስወግድ' : 'መሣሪያውን አስወግድ'}</span>
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Client Admin Management & Approval Queue (Super Admin Only) */}
-      {(() => {
-        const superAdminPhoneAccounts = adminAccounts.filter((a) => a.role !== 'client_admin');
-        const clientAdminAccounts = adminAccounts.filter((a) => a.role === 'client_admin');
-        return (
-          <div className="space-y-6">
-            <div className="bg-[#FFFDF7] border border-[#0B53A6]/35 rounded-lg overflow-hidden">
-              <div className="px-5 py-3.5 bg-[#EAF2FC] border-b border-[#0B53A6]/20 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold text-[#0B53A6] inline-flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-[#0B53A6]" />
-                    <span>የClient አስተዳዳሪዎች ማጽደቂያ እና ቁጥጥር ({clientAdminAccounts.length})</span>
-                  </h3>
-                  <p className="text-xs text-[#4A3E31] mt-0.5">
-                    በSMS OTP ተመዝግበው የቀረቡ Client አስተዳዳሪዎችን እዚህ ማጽደቅ፣ ውድቅ ማድረግ፣ ማገድ ወይም የመሣሪያ ገደብ ማስተካከል ይችላሉ።
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-[#8B1E1E]">
-                  በመጠባበቅ ላይ፡ {clientAdminAccounts.filter((a) => a.status === 'pending').length}
-                </span>
-              </div>
-
-              {clientAdminAccounts.length === 0 ? (
-                <div className="p-4 text-xs text-[#5C4E3D]">
-                  ገና የተመዘገበ Client አስተዳዳሪ የለም።
-                </div>
-              ) : (
-                <div className="divide-y divide-[#DFCFAF] bg-white">
-                  {clientAdminAccounts.map((acc) => {
-                    const draftPass = resetPassDrafts[acc.id] || '';
-                    const scopeLabel =
-                      !acc.assignedScope || acc.assignedScope === 'all'
-                        ? 'አጠቃላይ Client አስተዳዳሪ'
-                        : DEPT_WORKSPACE_CONFIGS[acc.assignedScope]?.nameAm || acc.assignedScope;
-                    const devList = Array.isArray(acc.authorizedDevices) ? acc.authorizedDevices : [];
-                    return (
-                      <div key={acc.id} className="p-4 space-y-3 text-xs">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="space-y-1 min-w-0">
-                            <p className="font-bold text-sm text-[#1F1915] flex flex-wrap items-center gap-2">
-                              <span>
-                                {acc.fullName}
-                                {acc.baptismalName ? ` (${acc.baptismalName})` : ''}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 text-[10px] font-bold rounded ${
-                                  acc.status === 'approved'
-                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                    : acc.status === 'pending'
-                                    ? 'bg-amber-50 text-amber-800 border border-amber-300'
-                                    : 'bg-red-50 text-[#8B1E1E] border border-red-200'
-                                }`}
-                              >
-                                {acc.status === 'approved'
-                                  ? 'የጸደቀ (Active)'
-                                  : acc.status === 'pending'
-                                  ? 'ማጽደቂያ ይጠብቃል'
-                                  : acc.status === 'rejected'
-                                  ? 'ውድቅ የተደረገ'
-                                  : 'የታገደ'}
-                              </span>
-                              {acc.phoneVerified && (
-                                <span className="px-2 py-0.5 text-[10px] font-bold bg-[#EAF2FC] text-[#0B53A6] border border-[#0B53A6]/20 rounded inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>OTP የተረጋገጠ</span>
-                                </span>
-                              )}
-                            </p>
-                            <p className="font-mono text-[11px] text-[#0B53A6]">
-                              {acc.phone} · Google: {acc.googleEmail || acc.ownerEmail} · ዘርፍ: {scopeLabel} · መሣሪያ: {devList.length}/{MAX_ADMIN_DEVICES}
-                            </p>
-                            {acc.rejectionReason && acc.status === 'rejected' && (
-                              <p className="text-[11px] text-[#8B1E1E]">ምክንያት፦ {acc.rejectionReason}</p>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {acc.status === 'pending' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={async () => {
-                                    setSaving(true);
-                                    try {
-                                      await approveClientAdminAccount(acc);
-                                      onNotice(`${acc.fullName} እንደ Client Admin በተሳካ ሁኔታ ጸድቋል።`);
-                                    } catch (err) {
-                                      onError(err instanceof Error ? err.message : 'ማጽደቅ አልተቻለም።');
-                                    } finally {
-                                      setSaving(false);
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 text-xs font-bold bg-emerald-700 text-white rounded hover:bg-emerald-800 inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>አጽድቅ</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={async () => {
-                                    setSaving(true);
-                                    try {
-                                      await rejectClientAdminAccount(acc, 'በዋና አስተዳዳሪ አልጸደቀም።');
-                                      onNotice(`${acc.fullName} የClient Admin ጥያቄ ውድቅ ተደርጓል።`);
-                                    } catch (err) {
-                                      onError(err instanceof Error ? err.message : 'ውድቅ ማድረግ አልተቻለም።');
-                                    } finally {
-                                      setSaving(false);
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  <span>ውድቅ</span>
-                                </button>
-                              </>
-                            )}
-                            {acc.status === 'approved' && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={async () => {
-                                  setSaving(true);
-                                  try {
-                                    await setClientAdminAccountStatus(acc, 'disabled');
-                                    onNotice(`${acc.fullName} Client Admin መለያ ታግዷል።`);
-                                  } catch (err) {
-                                    onError(err instanceof Error ? err.message : 'ማገድ አልተቻለም።');
-                                  } finally {
-                                    setSaving(false);
-                                  }
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>አግድ</span>
-                              </button>
-                            )}
-                            {(acc.status === 'disabled' || acc.status === 'rejected') && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={async () => {
-                                  setSaving(true);
-                                  try {
-                                    await setClientAdminAccountStatus(acc, 'approved');
-                                    onNotice(`${acc.fullName} Client Admin መለያ እንደገና ጸድቋል።`);
-                                  } catch (err) {
-                                    onError(err instanceof Error ? err.message : 'ማንቃት አልተቻለም።');
-                                  } finally {
-                                    setSaving(false);
-                                  }
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-300 text-emerald-800 rounded hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                <span>አንቃ</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={async () => {
-                                setSaving(true);
-                                try {
-                                  await removeAdminPhoneAccount(acc.id, acc.googleUid);
-                                  onNotice(`${acc.fullName} Client Admin መለያ ተሰርዟል።`);
-                                } catch (err) {
-                                  onError(err instanceof Error ? err.message : 'መሰረዝ አልተቻለም።');
-                                } finally {
-                                  setSaving(false);
-                                }
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 cursor-pointer"
-                            >
-                              ሰርዝ
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1E8D6]">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="password"
-                              value={draftPass}
-                              onChange={(e) =>
-                                setResetPassDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                              }
-                              placeholder="አዲስ የይለፍ ቃል..."
-                              className="w-40 px-2.5 py-1 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
-                            />
-                            <button
-                              type="button"
-                              disabled={saving || draftPass.trim().length < 4}
-                              onClick={async () => {
-                                setSaving(true);
-                                try {
-                                  await adminResetAdminPhonePassword(acc.id, draftPass);
-                                  setResetPassDrafts((prev) => ({ ...prev, [acc.id]: '' }));
-                                  onNotice(`${acc.fullName} የይለፍ ቃል ተቀይሯል።`);
-                                } catch (err) {
-                                  onError(err instanceof Error ? err.message : 'የይለፍ ቃል መቀየር አልተቻለም።');
-                                } finally {
-                                  setSaving(false);
-                                }
-                              }}
-                              className="px-2.5 py-1 text-xs font-semibold bg-[#FBF4E2] border border-[#D4C29E] rounded text-[#1F1915] hover:bg-[#F3E7C9] disabled:opacity-50 cursor-pointer"
-                            >
-                              የይለፍ ቃል ቀይር
-                            </button>
-                          </div>
-
-                          {devList.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {devList.map((dev, i) => (
-                                <button
-                                  key={dev.deviceId}
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={async () => {
-                                    setSaving(true);
-                                    try {
-                                      await removeClientAdminDeviceSlot(acc.id, dev.deviceId);
-                                      onNotice(`${acc.fullName} መሣሪያ #${i + 1} (${dev.label}) ተወግዷል።`);
-                                    } catch (err) {
-                                      onError(err instanceof Error ? err.message : 'መሣሪያውን ማስወገድ አልተቻለም።');
-                                    } finally {
-                                      setSaving(false);
-                                    }
-                                  }}
-                                  className="px-2 py-1 text-[11px] bg-[#FDF2F2] border border-[#8B1E1E]/30 text-[#8B1E1E] rounded hover:bg-red-100/60 inline-flex items-center gap-1 cursor-pointer"
-                                  title="ይህንን መሣሪያ አስወግድ"
-                                >
-                                  <Laptop className="w-3 h-3" />
-                                  <span>{dev.label} ×</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Super Admin Phone Number Registration & Password Management */}
-            <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DFCFAF] pb-3">
-                <div>
-                  <h3 className="text-base font-bold text-[#0B53A6] inline-flex items-center gap-2">
-                    <Phone className="w-4 h-4 text-[#8B1E1E]" />
-                    <span>የዋና አስተዳዳሪ (Super Admin) የስልክ መለያዎች ({superAdminPhoneAccounts.length})</span>
-                  </h3>
-                  <p className="text-xs text-[#5C4E3D] mt-0.5">
-                    ዋናው አስተዳዳሪ በስልክ ቁጥር እና በይለፍ ቃል እንዲገባ እዚህ መመዝገብ ወይም የይለፍ ቃል መቀየር ይችላል።
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-[#8B1E1E] inline-flex items-center gap-1">
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>ጥብቅ የ2 መሣሪያ ገደብ</span>
-                </span>
-              </div>
-
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setSaving(true);
-                  try {
-                    const fn = onRegisterAdminPhone || registerAdminWithPhone;
-                    await fn({
-                      fullName: newAdmFullName,
-                      baptismalName: newAdmBaptismal,
-                      phone: newAdmPhone,
-                      password: newAdmPassword,
-                    });
-                    setNewAdmFullName('');
-                    setNewAdmBaptismal('');
-                    setNewAdmPhone('');
-                    setNewAdmPassword('');
-                    onNotice('የዋና አስተዳዳሪ የስልክ መለያ በተሳካ ሁኔታ ተመዝግቧል።');
-                  } catch (err) {
-                    onError(err instanceof Error ? err.message : 'የአስተዳዳሪ ስልክ ምዝገባ አልተሳካም።');
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#FBF4E2]/60 border border-[#DFCFAF] rounded-lg p-4"
-              >
-                <input
-                  type="text"
-                  required
-                  placeholder="ሙሉ ስም *"
-                  value={newAdmFullName}
-                  onChange={(e) => setNewAdmFullName(e.target.value)}
-                  className="px-3 py-2 text-sm bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
-                />
-                <input
-                  type="text"
-                  placeholder="የክርስትና ስም"
-                  value={newAdmBaptismal}
-                  onChange={(e) => setNewAdmBaptismal(e.target.value)}
-                  className="px-3 py-2 text-sm bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
-                />
-                <input
-                  type="tel"
-                  required
-                  placeholder="የስልክ ቁጥር (09...) *"
-                  value={newAdmPhone}
-                  onChange={(e) => setNewAdmPhone(e.target.value)}
-                  className="px-3 py-2 text-sm bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={4}
-                  placeholder="የይለፍ ቃል (ቢያንስ 4) *"
-                  value={newAdmPassword}
-                  onChange={(e) => setNewAdmPassword(e.target.value)}
-                  className="px-3 py-2 text-sm bg-white border border-[#D4C29E] rounded-md text-[#1F1915]"
-                />
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>በስልክ መዝግብ</span>
-                </button>
-              </form>
-
-              {superAdminPhoneAccounts.length > 0 && (
-                <div className="divide-y divide-[#DFCFAF] border border-[#DFCFAF] rounded-lg bg-white">
-                  {superAdminPhoneAccounts.map((acc) => {
-                    const draftPass = resetPassDrafts[acc.id] || '';
-                    return (
-                      <div
-                        key={acc.id}
-                        className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <p className="font-bold text-[#1F1915]">
-                            {acc.fullName}{' '}
-                            {acc.baptismalName && (
-                              <span className="font-normal text-[#5C4E3D]">({acc.baptismalName})</span>
-                            )}
-                          </p>
-                          <p className="font-mono text-[11px] text-[#0B53A6]">
-                            {acc.phone} · መሣሪያዎች: {acc.authorizedDevices?.length ?? 0}/{MAX_ADMIN_DEVICES}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="password"
-                            value={draftPass}
-                            onChange={(e) =>
-                              setResetPassDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                            }
-                            placeholder="አዲስ የይለፍ ቃል (ቢያንስ 4)..."
-                            className="w-44 px-2.5 py-1.5 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded text-[#1F1915]"
-                          />
-                          <button
-                            type="button"
-                            disabled={saving || draftPass.trim().length < 4}
-                            onClick={async () => {
-                              setSaving(true);
-                              try {
-                                await adminResetAdminPhonePassword(acc.id, draftPass);
-                                setResetPassDrafts((prev) => ({ ...prev, [acc.id]: '' }));
-                                onNotice(`${acc.fullName} የይለፍ ቃል ተቀይሯል።`);
-                              } catch (err) {
-                                onError(err instanceof Error ? err.message : 'የይለፍ ቃል መቀየር አልተቻለም።');
-                              } finally {
-                                setSaving(false);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-semibold bg-[#FBF4E2] border border-[#D4C29E] rounded text-[#1F1915] hover:bg-[#F3E7C9] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                          >
-                            የይለፍ ቃል ቀይር
-                          </button>
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={async () => {
-                              setSaving(true);
-                              try {
-                                await removeAdminPhoneAccount(acc.id);
-                                onNotice(`${acc.phone} የአስተዳዳሪ መለያ ተሰርዟል።`);
-                              } catch (err) {
-                                onError(err instanceof Error ? err.message : 'መለያውን መሰረዝ አልተቻለም።');
-                              } finally {
-                                setSaving(false);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 cursor-pointer whitespace-nowrap"
-                          >
-                            ሰርዝ
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
 
       {/* Pending Department Access Requests Queue */}
       <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg overflow-hidden">

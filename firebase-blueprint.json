@@ -923,6 +923,7 @@
             "missing_attendance",
             "payment_approved",
             "payment_rejected",
+            "monthly_due_reminder",
             "custom"
           ]
         },
@@ -2152,140 +2153,6 @@
         "status",
         "academicYear",
         "createdAt",
-        "updatedAt"
-      ]
-    },
-    "AdminAccount": {
-      "title": "AdminAccount",
-      "description": "Phone-number and password credentials for Super Admin and Client Admin accounts keyed by adm_{phoneKey}, bound to OTP phone verification and a strict maximum of 2 authorized devices.",
-      "type": "object",
-      "properties": {
-        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
-        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
-        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
-        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
-        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
-        "baptismalName": { "type": "string", "maxLength": 100 },
-        "role": { "type": "string", "enum": ["super_admin", "client_admin"] },
-        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "disabled"] },
-        "ownerEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
-        "phoneVerified": { "type": "boolean" },
-        "googleUid": { "type": "string", "maxLength": 128 },
-        "googleEmail": { "type": "string", "maxLength": 160 },
-        "assignedScope": {
-          "type": "string",
-          "enum": [
-            "all",
-            "education_training",
-            "mezmur_arts",
-            "hr_admin",
-            "program_gubae",
-            "finance_property",
-            "info_relations",
-            "planning_dev"
-          ]
-        },
-        "approvedByUid": { "type": "string", "maxLength": 128 },
-        "rejectionReason": { "type": "string", "maxLength": 400 },
-        "authorizedDevices": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "properties": {
-              "deviceId": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-              "label": { "type": "string", "minLength": 2, "maxLength": 80 },
-              "registeredAt": { "type": "string", "minLength": 10, "maxLength": 40 },
-              "lastSeenAt": { "type": "string", "minLength": 10, "maxLength": 40 }
-            }
-          }
-        },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "phoneKey",
-        "phone",
-        "passwordSalt",
-        "passwordHash",
-        "fullName",
-        "baptismalName",
-        "role",
-        "status",
-        "ownerEmail",
-        "authorizedDevices",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "AdminUidMap": {
-      "title": "AdminUidMap",
-      "description": "Approved Client Admin RBAC authorization lookup keyed by Firebase Google Auth UID.",
-      "type": "object",
-      "properties": {
-        "accountId": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^adm_[0-9]{9,15}$" },
-        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
-        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["client_admin"] },
-        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "disabled"] },
-        "assignedScope": {
-          "type": "string",
-          "enum": [
-            "all",
-            "education_training",
-            "mezmur_arts",
-            "hr_admin",
-            "program_gubae",
-            "finance_property",
-            "info_relations",
-            "planning_dev"
-          ]
-        },
-        "approvedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "accountId",
-        "phoneKey",
-        "fullName",
-        "role",
-        "status",
-        "assignedScope",
-        "approvedByUid",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "AdminDeviceLock": {
-      "title": "AdminDeviceLock",
-      "description": "Strict 2-device concurrency lock for Super Admin access keyed by primary_super_admin.",
-      "type": "object",
-      "properties": {
-        "ownerEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
-        "authorizedDevices": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "properties": {
-              "deviceId": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-              "label": { "type": "string", "minLength": 2, "maxLength": 80 },
-              "registeredAt": { "type": "string", "minLength": 10, "maxLength": 40 },
-              "lastSeenAt": { "type": "string", "minLength": 10, "maxLength": 40 }
-            }
-          }
-        },
-        "maxDevices": { "type": "integer", "minimum": 2, "maximum": 2 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "ownerEmail",
-        "authorizedDevices",
-        "maxDevices",
-        "createdAt",
-        "updatedAt"
       ]
     },
     "StudentChatRoom": {
@@ -2380,6 +2247,132 @@
         "replyToId",
         "replyToSenderName",
         "replyToSnippet",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResultVisibilitySetting": {
+      "title": "ResultVisibilitySetting",
+      "description": "Admin-controlled 3-day student result visibility window configuration.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "releasedAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "requireCompleteOutOf100": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 300 },
+        "releasedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "releasedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enabled",
+        "releasedAtMs",
+        "expiresAtMs",
+        "durationDays",
+        "requireCompleteOutOf100",
+        "releasedByUid",
+        "releasedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ParentAccount": {
+      "title": "ParentAccount",
+      "description": "Parent or guardian account keyed by par_{phoneKey} linked to one or more verified student accounts.",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "relationship": { "type": "string", "enum": ["father", "mother", "guardian", "other"] },
+        "email": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "linkedStudentUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "lastLoginAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "phoneKey",
+        "phone",
+        "passwordSalt",
+        "passwordHash",
+        "fullName",
+        "relationship",
+        "linkedStudentUids",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ParentComment": {
+      "title": "ParentComment",
+      "description": "Direct comment or progress note sent by an Admin or Teacher to a student's parent or guardian.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 13, "maxLength": 24, "pattern": "^stu_[0-9]{9,15}$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "classLevel": {
+          "type": "string",
+          "enum": ["kedamay", "kaelay", "salsay", "rabay", "children", "youth", "adult"]
+        },
+        "senderRole": { "type": "string", "enum": ["admin", "teacher"] },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["academic", "behavior", "attendance", "spiritual", "general"] },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 3, "maxLength": 2500 },
+        "isReadByParent": { "type": "boolean" },
+        "parentReadAtMs": { "type": "number" },
+        "staffEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "classLevel",
+        "senderRole",
+        "senderUid",
+        "senderName",
+        "category",
+        "priority",
+        "title",
+        "message",
+        "isReadByParent",
+        "parentReadAtMs",
+        "staffEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyDuesSetting": {
+      "title": "MonthlyDuesSetting",
+      "description": "School-wide monthly dues amount, Ethiopian month due day, and advance reminder lead days (schoolSettings/monthlyDues).",
+      "type": "object",
+      "properties": {
+        "monthlyAmountEtb": { "type": "number" },
+        "dueDayOfMonth": { "type": "number" },
+        "reminderDaysBefore": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "monthlyAmountEtb",
+        "dueDayOfMonth",
+        "reminderDaysBefore",
+        "updatedByUid",
+        "updatedByName",
         "createdAt",
         "updatedAt"
       ]
@@ -2554,18 +2547,6 @@
       "schema": { "$ref": "#/entities/PaymentTransactionLock" },
       "description": "Zero-PII atomic uniqueness index keyed by normalized Transaction ID (txKey) blocking duplicate submissions and duplicate approvals."
     },
-    "/adminAccounts/{accountId}": {
-      "schema": { "$ref": "#/entities/AdminAccount" },
-      "description": "Phone-number and password credentials for Super Admin and Client Admin accounts keyed by adm_{phoneKey}, bound to OTP verification, owner Google email, and 2-device limit."
-    },
-    "/adminUidMap/{uid}": {
-      "schema": { "$ref": "#/entities/AdminUidMap" },
-      "description": "Approved Client Admin authorization mapping keyed by Google Auth UID; managed exclusively by the Super Admin."
-    },
-    "/adminDeviceLocks/{lockId}": {
-      "schema": { "$ref": "#/entities/AdminDeviceLock" },
-      "description": "Atomic 2-device concurrency registry for Super Admin sessions keyed by primary_super_admin."
-    },
     "/studentChatRooms/{roomId}": {
       "schema": { "$ref": "#/entities/StudentChatRoom" },
       "description": "Student group and 1-on-1 direct chat rooms persisted in Firestore for approved Sunday School students."
@@ -2573,6 +2554,18 @@
     "/studentChatMessages/{messageId}": {
       "schema": { "$ref": "#/entities/StudentChatMessage" },
       "description": "Real-time messages exchanged inside student group and individual chat rooms."
+    },
+    "/schoolSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/ResultVisibilitySetting" },
+      "description": "School-wide administrative settings including the 3-day student result visibility window (resultVisibility) and monthly dues reminder schedule (monthlyDues)."
+    },
+    "/parentAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/ParentAccount" },
+      "description": "Parent and guardian accounts keyed by par_{phoneKey} linked to verified student accounts."
+    },
+    "/parentComments/{commentId}": {
+      "schema": { "$ref": "#/entities/ParentComment" },
+      "description": "Admin and teacher feedback comments sent about specific students for their parents to view and acknowledge."
     }
   }
 }
