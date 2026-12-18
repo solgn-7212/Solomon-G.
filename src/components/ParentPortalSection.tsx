@@ -44,12 +44,13 @@ import {
   fetchParentAccountByUid,
   fetchParentChildFullData,
   linkChildToParentAccount,
-  loginParentWithPhone,
+  loginParentWithCredentials,
   markParentCommentRead,
   markStudentAlertRead,
   registerParentAccount,
   subscribeParentCommentsForStudent,
   toParentSession,
+  verifyRegistrationAccessCode,
 } from '../services/firestoreService';
 import {
   AnnualSubjectKey,
@@ -80,6 +81,7 @@ import {
   formatResultReleaseRemainingAm,
   isAnnualResultCompletedOutOf100,
   isResultVisibilityWindowOpen,
+  validateAndNormalizeUsername,
 } from '../utils/validation';
 
 const PARENT_SESSION_STORAGE_KEY = 'dtkm_parent_uid';
@@ -116,23 +118,18 @@ const ATTENDANCE_STATUS_LABEL: Record<
   absent: { text: '✕', labelAm: 'ቀርቷል', colorClass: 'text-[#8B1E1E] font-bold' },
 };
 
+import {
+  formatDateTimeToEthiopianAm,
+  formatIsoToEthiopianAm,
+} from '../utils/ethiopianCalendar';
+
 const CLASS_STAGE_ORDER: ClassLevelKey[] = ['kedamay', 'kaelay', 'salsay', 'rabay'];
 
 type ParentPortalTab = 'overview' | 'comments' | 'attendance' | 'academics' | 'payments';
 
 function formatDateTimeAm(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return 'ገና አልገቡም';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toLocaleString();
-  }
+  return formatDateTimeToEthiopianAm(ms, { emptyLabel: 'ገና አልገቡም' });
 }
 
 function formatDurationAm(totalSeconds?: number): string {
@@ -145,25 +142,7 @@ function formatDurationAm(totalSeconds?: number): string {
 }
 
 function formatFirestoreTs(ts: unknown): string {
-  if (
-    ts &&
-    typeof ts === 'object' &&
-    'toDate' in ts &&
-    typeof (ts as { toDate: () => Date }).toDate === 'function'
-  ) {
-    try {
-      return (ts as { toDate: () => Date }).toDate().toLocaleString('am-ET', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return 'አዲስ';
-    }
-  }
-  return 'አዲስ';
+  return formatDateTimeToEthiopianAm(ts, { emptyLabel: 'አዲስ' });
 }
 
 interface ParentPortalSectionProps {
@@ -192,7 +171,15 @@ export function ParentPortalSection({
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
 
-  // Signup inputs
+  // Signup inputs (2-Step: Admin Access Code -> Dossier + Username)
+  const [signupStep, setSignupStep] = useState<1 | 2>(1);
+  const [signupAccessCode, setSignupAccessCode] = useState('');
+  const [verifyingSignupCode, setVerifyingSignupCode] = useState(false);
+  const [verifiedSignupCodeInfo, setVerifiedSignupCodeInfo] = useState<{
+    codeId: string;
+    label: string;
+  } | null>(null);
+  const [signupUsername, setSignupUsername] = useState('');
   const [signupFullName, setSignupFullName] = useState('');
   const [signupRelationship, setSignupRelationship] = useState<ParentRelationship>('father');
   const [signupPhone, setSignupPhone] = useState('');
@@ -204,6 +191,7 @@ export function ParentPortalSection({
 
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
 
   // Active child + loaded child data
   const [selectedChildUid, setSelectedChildUid] = useState<string>('');
@@ -323,9 +311,10 @@ export function ParentPortalSection({
     e.preventDefault();
     if (authBusy) return;
     setAuthError(null);
+    setLoginSuccessBanner(null);
     setAuthBusy(true);
     try {
-      const acc = await loginParentWithPhone(loginPhone, loginPassword);
+      const acc = await loginParentWithCredentials(loginPhone, loginPassword);
       const sess = toParentSession(acc);
       window.localStorage.setItem(PARENT_SESSION_STORAGE_KEY, acc.id);
       setParentAccount(acc);
@@ -336,10 +325,33 @@ export function ParentPortalSection({
       setAuthError(
         err instanceof Error
           ? err.message
-          : 'መግባት አልተቻለም። ስልክ ቁጥርዎንና የይለፍ ቃልዎን ያረጋግጡ።'
+          : 'መግባት አልተቻለም። የተጠቃሚ ስምዎን ወይም ስልክ ቁጥርዎንና የይለፍ ቃልዎን ያረጋግጡ።'
       );
     } finally {
       setAuthBusy(false);
+    }
+  };
+
+  const handleVerifyParentCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingSignupCode) return;
+    setAuthError(null);
+    setVerifyingSignupCode(true);
+    try {
+      const info = await verifyRegistrationAccessCode(signupAccessCode, 'parent');
+      setVerifiedSignupCodeInfo({
+        codeId: info.codeId,
+        label: info.label,
+      });
+      setSignupStep(2);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'ያስገቡት የወላጅ መመዝገቢያ ኮድ ትክክል አይደለም። ከዋና አስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።'
+      );
+    } finally {
+      setVerifyingSignupCode(false);
     }
   };
 
@@ -347,9 +359,23 @@ export function ParentPortalSection({
     e.preventDefault();
     if (authBusy) return;
     setAuthError(null);
+
+    try {
+      validateAndNormalizeUsername(signupUsername);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'እባክዎ ትክክለኛ የተጠቃሚ ስም (Username) ያስገቡ።'
+      );
+      return;
+    }
+
     setAuthBusy(true);
     try {
-      const { parent, child } = await registerParentAccount({
+      const { parent } = await registerParentAccount({
+        accessCode: signupAccessCode,
+        username: signupUsername,
         fullName: signupFullName,
         relationship: signupRelationship,
         phone: signupPhone,
@@ -358,20 +384,20 @@ export function ParentPortalSection({
         childPhone: signupChildPhone,
         childPin: signupChildPin,
       });
-      const sess = toParentSession(parent);
-      window.localStorage.setItem(PARENT_SESSION_STORAGE_KEY, parent.id);
-      setParentAccount(parent);
-      setParentSession(sess);
-      setSelectedChildUid(child.id);
-      setChildSummaryMap((prev) => ({
-        ...prev,
-        [child.id]: {
-          fullName: child.fullName,
-          classLevel: normalizeClassLevel(child.ageGroup),
-        },
-      }));
+      setLoginPhone(parent.username || parent.phone);
+      setLoginPassword('');
+      setSignupStep(1);
+      setSignupAccessCode('');
+      setVerifiedSignupCodeInfo(null);
+      setSignupUsername('');
       setSignupPassword('');
       setSignupChildPin('');
+      setAuthMode('login');
+      setLoginSuccessBanner(
+        `የወላጅ ምዝገባዎ በተሳካ ሁኔታ ተጠናቅቋል! አሁን በተጠቃሚ ስምዎ (${
+          parent.username || parent.phone
+        }) እና በይለፍ ቃልዎ ይግቡ።`
+      );
     } catch (err) {
       setAuthError(
         err instanceof Error
@@ -633,6 +659,7 @@ export function ParentPortalSection({
                 onClick={() => {
                   setAuthMode('signup');
                   setAuthError(null);
+                  setLoginSuccessBanner(null);
                 }}
                 className={`py-2 px-3 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer ${
                   authMode === 'signup'
@@ -643,6 +670,13 @@ export function ParentPortalSection({
                 አዲስ የወላጅ ምዝገባ (Sign Up)
               </button>
             </div>
+
+            {loginSuccessBanner && authMode === 'login' && (
+              <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-md text-xs sm:text-sm text-emerald-900 font-medium flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>{loginSuccessBanner}</span>
+              </div>
+            )}
 
             {authError && (
               <div
@@ -661,7 +695,7 @@ export function ParentPortalSection({
                     <span>በወላጅ መለያ ይግቡ</span>
                   </h2>
                   <p className="text-xs text-[#5C4E3D] mt-0.5">
-                    ቀደም ብለው የተመዘገቡበትን የእርስዎን የወላጅ ስልክ ቁጥርና የይለፍ ቃል ያስገቡ።
+                    ቀደም ብለው የተመዘገቡበትን የተጠቃሚ ስምዎን (Username) ወይም የወላጅ ስልክ ቁጥር እና የይለፍ ቃል ያስገቡ።
                   </p>
                 </div>
 
@@ -670,17 +704,17 @@ export function ParentPortalSection({
                     htmlFor="parent-login-phone"
                     className="block text-xs font-semibold text-[#2C241E]"
                   >
-                    የወላጅ ስልክ ቁጥር *
+                    የተጠቃሚ ስም (Username) ወይም የወላጅ ስልክ ቁጥር *
                   </label>
                   <div className="relative">
-                    <Phone className="w-4 h-4 text-[#7D6C57] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <UserIcon className="w-4 h-4 text-[#7D6C57] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="parent-login-phone"
-                      type="tel"
+                      type="text"
                       required
                       value={loginPhone}
                       onChange={(e) => setLoginPhone(e.target.value)}
-                      placeholder="0911223344"
+                      placeholder="abebe_parent ወይም 0911223344"
                       className="w-full pl-9 pr-3.5 py-2.5 text-sm font-mono bg-white border border-[#D4C29E] rounded-md focus:border-[#143A6B] focus:outline-none text-[#1F1915]"
                     />
                   </div>
@@ -730,22 +764,77 @@ export function ParentPortalSection({
                     onClick={() => {
                       setAuthMode('signup');
                       setAuthError(null);
+                      setLoginSuccessBanner(null);
                     }}
                     className="text-[#8B1E1E] font-bold hover:underline cursor-pointer"
                   >
-                    አዲስ የወላጅ ምዝገባ ይጀምሩ
+                    በአስተዳዳሪ ኮድ የወላጅ ምዝገባ ይጀምሩ
                   </button>
                 </p>
               </form>
+            ) : signupStep === 1 ? (
+              <form onSubmit={handleVerifyParentCode} className="space-y-4">
+                <div className="border-b border-[#DFCFAF] pb-3">
+                  <h2 className="text-xl font-bold text-[#8B1E1E] inline-flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5" />
+                    <span>ደረጃ 1 ከ 2 — የወላጅ መመዝገቢያ ኮድ</span>
+                  </h2>
+                  <p className="text-xs text-[#5C4E3D] mt-0.5 leading-relaxed">
+                    ያለ SMS ወጪ በነጻ ለመመዝገብ ከዋና አስተዳዳሪ የተሰጠዎትን የወላጅ መመዝገቢያ ኮድ ያስገቡ።
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#2C241E]">
+                    ከአስተዳዳሪ የተሰጠ የወላጅ መመዝገቢያ ኮድ *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={signupAccessCode}
+                    onChange={(e) => setSignupAccessCode(e.target.value.toUpperCase())}
+                    placeholder="ለምሳሌ፡ PAR-2026-ABCD"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider bg-white border border-[#D4C29E] rounded-md focus:border-[#143A6B] focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={verifyingSignupCode}
+                  className="w-full py-2.5 px-4 text-sm font-semibold bg-[#8B1E1E] text-white rounded-md hover:bg-[#701616] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {verifyingSignupCode
+                    ? 'ኮዱን በማረጋገጥ ላይ...'
+                    : 'ኮዱን አረጋግጥና ወደ ምዝገባ ቀጥል →'}
+                </button>
+              </form>
             ) : (
               <form onSubmit={handleParentSignup} className="space-y-4">
-                <div className="border-b border-[#DFCFAF] pb-3">
+                <div className="border-b border-[#DFCFAF] pb-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 text-xs">
+                    <span className="font-bold text-emerald-800 inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        ደረጃ 2 ከ 2 — ኮድ ({verifiedSignupCodeInfo?.label || 'ወላጅ'}) ተረጋግጧል
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSignupStep(1);
+                        setAuthError(null);
+                      }}
+                      className="text-[#143A6B] font-bold hover:underline cursor-pointer"
+                    >
+                      ኮድ ቀይር
+                    </button>
+                  </div>
                   <h2 className="text-xl font-bold text-[#8B1E1E] inline-flex items-center gap-2">
                     <UserPlus className="w-5 h-5" />
                     <span>አዲስ የወላጅ / አሳዳጊ መለያ ይፍጠሩ</span>
                   </h2>
                   <p className="text-xs text-[#5C4E3D] mt-0.5">
-                    መጀመሪያ የእርስዎን መረጃ ያስገቡ፤ ከዚያም ከልጅዎ የተማሪ መለያ ጋር ያያይዙ።
+                    መጀመሪያ የእርስዎን መረጃ እና የተጠቃሚ ስም (Username) ያስገቡ፤ ከዚያም ከልጅዎ የተማሪ መለያ ጋር ያያይዙ።
                   </p>
                 </div>
 
@@ -762,6 +851,22 @@ export function ParentPortalSection({
                       onChange={(e) => setSignupFullName(e.target.value)}
                       placeholder="ለምሳሌ፡ አቶ አበበ ተስፋዬ"
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D4C29E] rounded-md focus:border-[#143A6B] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#2C241E] mb-1">
+                      የመግቢያ የተጠቃሚ ስም (Username) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={32}
+                      value={signupUsername}
+                      onChange={(e) => setSignupUsername(e.target.value.replace(/\s+/g, ''))}
+                      placeholder="abebe_parent"
+                      className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#D4C29E] rounded-md focus:border-[#143A6B] focus:outline-none"
                     />
                   </div>
 
@@ -810,7 +915,7 @@ export function ParentPortalSection({
                     />
                   </div>
 
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-[#2C241E] mb-1">
                       የይለፍ ቃል ይፍጠሩ (ቢያንስ 4) *
                     </label>
@@ -847,14 +952,14 @@ export function ParentPortalSection({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-                        የልጅዎ የተመዘገበ ስልክ ቁጥር *
+                        የልጅዎ የተጠቃሚ ስም (Username) ወይም ስልክ ቁጥር *
                       </label>
                       <input
-                        type="tel"
+                        type="text"
                         required
                         value={signupChildPhone}
                         onChange={(e) => setSignupChildPhone(e.target.value)}
-                        placeholder="09..."
+                        placeholder="solomon_12 ወይም 09..."
                         className="w-full px-3 py-2 text-xs sm:text-sm font-mono bg-white border border-[#D4C29E] rounded-md focus:border-[#143A6B] focus:outline-none"
                       />
                     </div>
@@ -879,7 +984,7 @@ export function ParentPortalSection({
                   disabled={authBusy}
                   className="w-full py-2.5 px-4 text-sm font-semibold bg-[#8B1E1E] text-white rounded-md hover:bg-[#701616] disabled:opacity-60 transition-colors cursor-pointer"
                 >
-                  {authBusy ? 'በመመዝገብ ላይ...' : 'ተመዝግበው ወደ ልጅዎ መረጃ ይግቡ'}
+                  {authBusy ? 'በመመዝገብ ላይ...' : 'ምዝገባውን አጠናቅቅና ወደ መግቢያ ሂድ'}
                 </button>
               </form>
             )}
@@ -1000,14 +1105,14 @@ export function ParentPortalSection({
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-[160px]">
               <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-                የተማሪው ስልክ ቁጥር *
+                የተማሪው የተጠቃሚ ስም (Username) ወይም ስልክ ቁጥር *
               </label>
               <input
-                type="tel"
+                type="text"
                 required
                 value={linkPhone}
                 onChange={(e) => setLinkPhone(e.target.value)}
-                placeholder="09..."
+                placeholder="solomon_12 ወይም 09..."
                 className="w-full px-3 py-2 text-xs bg-white border border-[#D4C29E] rounded-md font-mono"
               />
             </div>
@@ -1116,8 +1221,7 @@ export function ParentPortalSection({
                   </span>
                 </div>
                 <p className="text-xs opacity-90 font-mono tabular-nums">
-                  ዛሬ፡ {paymentReminder.todayEthAm} · መክፈያ ቀን፡ {paymentReminder.dueDateEthAm} (
-                  {paymentReminder.dueDateGregorianIso}) · ወርሃዊ መዋጮ፡{' '}
+                  ዛሬ፡ {paymentReminder.todayEthAm} · መክፈያ ቀን፡ {paymentReminder.dueDateEthAm} · ወርሃዊ መዋጮ፡{' '}
                   {paymentReminder.monthlyAmountEtb.toLocaleString()} ብር
                 </p>
                 {paymentReminder.note && (
@@ -1724,7 +1828,7 @@ export function ParentPortalSection({
                         return (
                           <tr key={rec.id} className="hover:bg-[#FAF7F0]/60">
                             <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-[#1F1915]">
-                              {rec.sessionDate}
+                              {formatIsoToEthiopianAm(rec.sessionDate, { includeWeekday: true })}
                             </td>
                             <td className="px-4 py-2.5 text-[#2C241E]">
                               {rec.sessionTitle || 'ሳምንታዊ ትምህርት'}
@@ -1761,7 +1865,7 @@ export function ParentPortalSection({
                       >
                         <div className="space-y-1">
                           <p className="font-bold text-[#143A6B] font-mono tabular-nums">
-                            {req.absenceDate}
+                            {formatIsoToEthiopianAm(req.absenceDate, { includeWeekday: true })}
                           </p>
                           <p className="text-[#2C241E]">{req.reasonText}</p>
                           {req.staffNote && (
@@ -2031,7 +2135,9 @@ export function ParentPortalSection({
                           </div>
                           <p className="text-[#5C4E3D]">
                             {assign.subjectLabel} · ማስረከቢያ ቀን፡{' '}
-                            <span className="font-mono tabular-nums">{assign.dueDate}</span>
+                            <span className="font-mono tabular-nums">
+                              {formatIsoToEthiopianAm(assign.dueDate)}
+                            </span>
                           </p>
                           {sub?.teacherFeedback && (
                             <p className="bg-[#FAF7F0] border border-[#DFCFAF] rounded p-2 text-[#2C241E]">
@@ -2074,7 +2180,9 @@ export function ParentPortalSection({
                         </h4>
                         <p className="text-xs text-[#52473A]">
                           የተሰጠበት ቀን፡{' '}
-                          <span className="font-mono tabular-nums">{cert.issuedDate}</span>
+                          <span className="font-mono tabular-nums">
+                            {formatIsoToEthiopianAm(cert.issuedDate)}
+                          </span>
                           {cert.averageScore ? ` · አማካይ፡ ${cert.averageScore}/100` : ''}
                           {cert.rankLabel ? ` · ደረጃ፡ ${cert.rankLabel}` : ''}
                         </p>
@@ -2215,7 +2323,7 @@ export function ParentPortalSection({
                             </td>
                             <td className="px-4 py-2.5">{c.monthLabel}</td>
                             <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-[#5C4E3D]">
-                              {c.paidDate}
+                              {formatIsoToEthiopianAm(c.paidDate)}
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-800 tabular-nums">
                               {c.amountEtb.toLocaleString()} ብር

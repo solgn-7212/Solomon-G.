@@ -5,15 +5,22 @@ import {
   Copy,
   KeyRound,
   Lock,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
   Unlock,
+  UserCheck,
 } from 'lucide-react';
 import { DEPT_WORKSPACE_CONFIGS, SEVEN_DEPARTMENT_KEYS } from '../../data/departmentWorkspaces';
 import { pickLang } from '../../data/translations';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../../firebase';
 import {
   addDepartmentMember,
+  adminResetDepartmentAccountPassword,
+  adminUpdateDepartmentAccountStatus,
   approveDeptAccessRequest,
   clearDepartmentPasscode,
+  deleteDepartmentAccount,
   rejectDeptAccessRequest,
   removeAdminRecord,
   removeDepartmentMember,
@@ -21,11 +28,13 @@ import {
 } from '../../services/firestoreService';
 import {
   AdminRecord,
+  DepartmentAccount,
   DepartmentLock,
   DepartmentMember,
   DeptAccessRequest,
   Language,
   OfficialDepartment,
+  RegistrationAccessCode,
 } from '../../types';
 
 interface AdminDepartmentsAccessSectionProps {
@@ -33,9 +42,12 @@ interface AdminDepartmentsAccessSectionProps {
   user: User;
   admins: AdminRecord[];
   departmentMembers: DepartmentMember[];
+  departmentAccounts?: DepartmentAccount[];
+  accessCodes?: RegistrationAccessCode[];
   departmentLocks: DepartmentLock[];
   deptAccessRequests: DeptAccessRequest[];
   onOpenDeptPortal: (dept: OfficialDepartment) => void;
+  onGoToAccessCodes?: (dept?: OfficialDepartment) => void;
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -45,9 +57,12 @@ export function AdminDepartmentsAccessSection({
   user,
   admins,
   departmentMembers,
+  departmentAccounts = [],
+  accessCodes = [],
   departmentLocks,
   deptAccessRequests,
   onOpenDeptPortal,
+  onGoToAccessCodes,
   onNotice,
   onError,
 }: AdminDepartmentsAccessSectionProps) {
@@ -61,6 +76,8 @@ export function AdminDepartmentsAccessSection({
   );
   const [copiedDeptLink, setCopiedDeptLink] = useState<OfficialDepartment | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [resetPwTarget, setResetPwTarget] = useState<DepartmentAccount | null>(null);
+  const [resetPwValue, setResetPwValue] = useState('');
   const [saving, setSaving] = useState(false);
 
   const pendingDeptRequests = deptAccessRequests.filter((r) => r.status === 'pending');
@@ -190,9 +207,183 @@ export function AdminDepartmentsAccessSection({
           <p className="text-base font-bold text-[#0B53A6]">ዋናው የሰንበት ት/ቤት አስተዳዳሪ</p>
           <p className="text-xs font-mono text-[#1F1915]">{BOOTSTRAPPED_ADMIN_EMAIL}</p>
         </div>
-        <span className="text-xs font-semibold text-[#0B53A6] whitespace-nowrap shrink-0">
-          ሁሉንም 7 ክፍላት የሚቆጣጠር አስተዳዳሪ
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-[#0B53A6] whitespace-nowrap">
+            ሁሉንም 7 ክፍላት የሚቆጣጠር አስተዳዳሪ
+          </span>
+          {onGoToAccessCodes && (
+            <button
+              type="button"
+              onClick={() => onGoToAccessCodes()}
+              className="px-3.5 py-2 text-xs font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>የክፍል መግቢያ ኮድ ፍጠር</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Registered Isolated Department Accounts (Username + Password) */}
+      <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 bg-[#FDF1D6]/75 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#143A6B] inline-flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 text-[#8B1E1E]" />
+              <span>❖ በኮድ የተመዘገቡ የ7ቱ ክፍላት አካውንቶች ({departmentAccounts.length})</span>
+            </h3>
+            <p className="text-[11px] text-[#5C4E3D] mt-0.5">
+              እያንዳንዱ መለያ በተሰጠው የክፍል ኮድ ተመዝግቦ በUsername እና Password ወደ የራሱ ክፍል ብቻ ይገባል።
+            </p>
+          </div>
+          {onGoToAccessCodes && (
+            <button
+              type="button"
+              onClick={() => onGoToAccessCodes()}
+              className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#D4C29E] text-[#143A6B] rounded-md hover:bg-[#FBF4E2] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>ኮዶችን አስተዳድር</span>
+            </button>
+          )}
+        </div>
+
+        {departmentAccounts.length === 0 ? (
+          <div className="p-5 text-xs text-[#5C4E3D]">
+            ገና በክፍል መግቢያ ኮድ የተመዘገበ የክፍል አገልጋይ የለም። በ«የመግቢያ ኮዶች» ክፍል ለእያንዳንዱ ክፍል ኮድ ፈጥረው ይስጧቸው።
+          </div>
+        ) : (
+          <div className="divide-y divide-[#DFCFAF]">
+            {departmentAccounts.map((acc) => {
+              const deptCfg = DEPT_WORKSPACE_CONFIGS[acc.department];
+              const delKey = `deptAcc-${acc.id}`;
+              return (
+                <div
+                  key={acc.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-[#1F1915]">{acc.fullName}</span>
+                      <span className="text-xs font-mono font-bold text-[#143A6B] bg-[#EBF2FA] px-2 py-0.5 rounded">
+                        @{acc.username}
+                      </span>
+                      <span className="text-xs font-semibold text-[#8B1E1E]">
+                        {deptCfg ? `${deptCfg.code} · ${deptCfg.nameAm}` : acc.department}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 text-[11px] font-bold rounded ${
+                          acc.status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-900 border border-emerald-700/25'
+                            : 'bg-red-50 text-[#8B1E1E] border border-[#8B1E1E]/25'
+                        }`}
+                      >
+                        {acc.status === 'approved' ? 'ንቁ (Approved)' : 'ታግዷል (Suspended)'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#5C4E3D]">
+                      ድርሻ፦ {acc.roleTitle}
+                      {acc.phone ? ` · ስልክ፦ ${acc.phone}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={async () => {
+                        setSaving(true);
+                        try {
+                          const next = acc.status === 'approved' ? 'suspended' : 'approved';
+                          await adminUpdateDepartmentAccountStatus(acc.id, next);
+                          onNotice(
+                            next === 'suspended'
+                              ? `የ${acc.fullName} መለያ ታግዷል።`
+                              : `የ${acc.fullName} መለያ እንደገና ጸድቋል።`
+                          );
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : 'ሁኔታውን መቀየር አልተቻለም።');
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded border inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        acc.status === 'approved'
+                          ? 'bg-amber-50 border-amber-700/30 text-amber-900 hover:bg-amber-100'
+                          : 'bg-emerald-50 border-emerald-700/30 text-emerald-900 hover:bg-emerald-100'
+                      }`}
+                    >
+                      {acc.status === 'approved' ? (
+                        <>
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          <span>አግድ</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>ፍቀድ</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setResetPwTarget(acc);
+                        setResetPwValue('');
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#143A6B] rounded hover:bg-[#F3E7C9] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>የይለፍ ቃል ቀይር</span>
+                    </button>
+
+                    {confirmDeleteKey === delKey ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={async () => {
+                            setSaving(true);
+                            try {
+                              await deleteDepartmentAccount(acc.id);
+                              setConfirmDeleteKey(null);
+                              onNotice(`የ${acc.fullName} መለያ ተሰርዟል።`);
+                            } catch (err) {
+                              onError(err instanceof Error ? err.message : 'መሰረዝ አልተቻለም።');
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                          className="px-2 py-1 text-xs bg-[#8B1E1E] text-white rounded cursor-pointer"
+                        >
+                          አዎ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-2 py-1 text-xs bg-[#FBF4E2] border border-[#D4C29E] rounded cursor-pointer"
+                        >
+                          ተው
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(delKey)}
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 rounded text-[#8B1E1E] hover:bg-red-100/60 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ሰርዝ</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Pending Department Access Requests Queue */}
@@ -330,6 +521,10 @@ export function AdminDepartmentsAccessSection({
           {SEVEN_DEPARTMENT_KEYS.map((deptKey) => {
             const deptCfg = DEPT_WORKSPACE_CONFIGS[deptKey];
             const members = departmentMembers.filter((m) => m.department === deptKey);
+            const deptCodeUsers = departmentAccounts.filter((a) => a.department === deptKey);
+            const activeDeptCodes = accessCodes.filter(
+              (c) => c.role === 'department' && c.department === deptKey && c.status === 'active'
+            );
             const lock = departmentLocks.find((l) => l.department === deptKey);
             const draft = passcodeDrafts[deptKey] || '';
 
@@ -345,7 +540,17 @@ export function AdminDepartmentsAccessSection({
                     </p>
                     <h4 className="text-base font-bold text-[#0B53A6]">{deptCfg.nameAm}</h4>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onGoToAccessCodes && (
+                      <button
+                        type="button"
+                        onClick={() => onGoToAccessCodes(deptKey)}
+                        className="px-2.5 py-1 text-xs font-medium bg-[#EBF2FA] border border-[#143A6B]/30 rounded text-[#143A6B] hover:bg-[#dce8f6] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>ኮድ ({activeDeptCodes.length})</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleCopyDeptLink(deptKey)}
@@ -371,6 +576,11 @@ export function AdminDepartmentsAccessSection({
                       ክፈት
                     </button>
                   </div>
+                </div>
+
+                <div className="text-xs text-[#5C4E3D] flex flex-wrap items-center gap-3">
+                  <span>በኮድ የተመዘገቡ አካውንቶች፦ <strong>{deptCodeUsers.length}</strong></span>
+                  <span>ንቁ የክፍል ኮዶች፦ <strong>{activeDeptCodes.length}</strong></span>
                 </div>
 
                 {/* Strict Department Secret Passcode Control */}
@@ -518,6 +728,65 @@ export function AdminDepartmentsAccessSection({
               </button>
             </div>
           ))}
+        </div>
+      )}
+      {resetPwTarget && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSaving(true);
+              try {
+                await adminResetDepartmentAccountPassword(resetPwTarget.id, resetPwValue);
+                onNotice(
+                  `የ${resetPwTarget.fullName} (@${resetPwTarget.username}) የይለፍ ቃል ተቀይሯል።`
+                );
+                setResetPwTarget(null);
+                setResetPwValue('');
+              } catch (err) {
+                onError(err instanceof Error ? err.message : 'የይለፍ ቃል መቀየር አልተቻለም።');
+              } finally {
+                setSaving(false);
+              }
+            }}
+            className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-xl p-5 max-w-sm w-full space-y-4 shadow-lg"
+          >
+            <div>
+              <h4 className="text-base font-bold text-[#143A6B]">የክፍል አካውንት የይለፍ ቃል ቀይር</h4>
+              <p className="text-xs text-[#5C4E3D] mt-1">
+                {resetPwTarget.fullName} (@{resetPwTarget.username})
+              </p>
+            </div>
+            <input
+              type="text"
+              required
+              minLength={4}
+              maxLength={64}
+              value={resetPwValue}
+              onChange={(e) => setResetPwValue(e.target.value)}
+              placeholder="አዲስ የይለፍ ቃል (ቢያንስ 4)..."
+              className="w-full h-10 px-3 text-sm bg-white border border-[#D4C29E] rounded-lg text-[#1F1915]"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setResetPwTarget(null);
+                  setResetPwValue('');
+                }}
+                className="px-3.5 py-2 text-xs font-semibold bg-[#FBF4E2] border border-[#D4C29E] rounded-lg cursor-pointer"
+              >
+                ተው
+              </button>
+              <button
+                type="submit"
+                disabled={saving || resetPwValue.trim().length < 4}
+                className="px-4 py-2 text-xs font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'በማስቀመጥ ላይ...' : 'አዲሱን አስቀምጥ'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

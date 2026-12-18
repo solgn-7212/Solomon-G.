@@ -3,14 +3,17 @@ import { User } from 'firebase/auth';
 import {
   ArrowLeft,
   Award,
+  Bell,
   BookOpenCheck,
   Calendar,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   Coins,
   Download,
   FileText,
+  Home,
   Lock,
   LogOut,
   MessageCircleQuestion,
@@ -82,7 +85,10 @@ interface StudentExamPortalProps {
   studentSession: StudentSession | null;
   studentAccount?: StudentAccount | null;
   studentDelegate?: StudentDelegate | null;
-  onStudentSignInSuccess: (session: StudentSession) => void;
+  onStudentSignInSuccess: (
+    session: StudentSession,
+    options?: { rememberDevice?: boolean }
+  ) => void;
   onStudentSignOut: () => void;
   exams: Exam[];
   submissions: ExamSubmission[];
@@ -113,6 +119,7 @@ interface StudentExamPortalProps {
 }
 
 export type StudentTab =
+  | 'home'
   | 'take_exam'
   | 'my_grades'
   | 'assignments'
@@ -124,6 +131,11 @@ export type StudentTab =
   | 'delegate';
 
 const OPTION_PREFIXES = ['ሀ', 'ለ', 'ሐ', 'መ', 'ሠ'];
+
+import {
+  formatDateTimeToEthiopianAm,
+  formatIsoToEthiopianAm,
+} from '../utils/ethiopianCalendar';
 
 function formatCountdown(diffMs: number): string {
   const totalSec = Math.max(0, Math.floor(diffMs / 1000));
@@ -139,19 +151,7 @@ function formatCountdown(diffMs: number): string {
 }
 
 function formatExamStartDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
-  } catch {
-    return d.toLocaleString();
-  }
+  return formatDateTimeToEthiopianAm(iso, { includeTime: true, includeWeekday: true });
 }
 
 export function StudentExamPortal({
@@ -200,9 +200,7 @@ export function StudentExamPortal({
   );
   const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
   const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<StudentTab>(
-    hideExamsTab ? 'my_grades' : 'take_exam'
-  );
+  const [activeTab, setActiveTab] = useState<StudentTab>('home');
   const [subjectFilter, setSubjectFilter] = useState<'all' | AnnualSubjectKey>('all');
 
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
@@ -250,7 +248,7 @@ export function StudentExamPortal({
 
   useEffect(() => {
     if (effectiveHideExamsTab && activeTab === 'take_exam' && !activeExamId) {
-      setActiveTab('my_grades');
+      setActiveTab('home');
     }
   }, [effectiveHideExamsTab, activeTab, activeExamId]);
 
@@ -316,6 +314,47 @@ export function StudentExamPortal({
   );
 
   const latestAnnualAvg = visibleAnnualResults[0]?.averageOutOf100 ?? null;
+
+  const readyToTakeExamsCount = useMemo(() => {
+    return classRelevantExams.filter((ex) => {
+      if (submissions.some((s) => s.examId === ex.id)) return false;
+      if (!ex.scheduledStartAt) return true;
+      const startMs = Date.parse(ex.scheduledStartAt);
+      return !Number.isFinite(startMs) || startMs <= nowMs;
+    }).length;
+  }, [classRelevantExams, submissions, nowMs]);
+
+  const pendingAssignmentsCount = useMemo(() => {
+    return assignments.filter(
+      (a) => !assignmentSubmissions.some((s) => s.assignmentId === a.id)
+    ).length;
+  }, [assignments, assignmentSubmissions]);
+
+  const presentAttendanceCount = useMemo(() => {
+    return attendanceRecords.filter(
+      (a) => a.status === 'present' || a.status === 'late'
+    ).length;
+  }, [attendanceRecords]);
+
+  const pendingPaymentCount = useMemo(
+    () => paymentSubmissions.filter((p) => p.status === 'pending').length,
+    [paymentSubmissions]
+  );
+
+  const unreadAlertsCount = useMemo(
+    () => personalAlerts.filter((a) => !a.isRead).length,
+    [personalAlerts]
+  );
+
+  const answeredQuestionsCount = useMemo(
+    () => myQuestions.filter((q) => Boolean(q.answerBody && q.answerBody.trim())).length,
+    [myQuestions]
+  );
+
+  const profileNeedsCompletion = Boolean(
+    studentAccount &&
+      (!studentAccount.profile?.photoDataUrl || !studentAccount.baptismalName)
+  );
 
   const performExamSubmit = useCallback(
     async (allowUnanswered: boolean) => {
@@ -568,6 +607,24 @@ export function StudentExamPortal({
 
           {/* Clean Editorial Tabs */}
           <div className="flex items-center gap-1 sm:gap-2 border-b border-[#DFCFAF] overflow-x-auto md:overflow-visible md:flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('home');
+                setActiveExamId(null);
+                setExamEndsAtMs(null);
+                setErrorMsg(null);
+              }}
+              className={`min-h-[44px] px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'home'
+                  ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
+                  : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
+              }`}
+            >
+              <Home className="w-4 h-4" />
+              <span>ዋና ገጽ</span>
+            </button>
+
             {!effectiveHideExamsTab && (
               <button
                 type="button"
@@ -575,7 +632,7 @@ export function StudentExamPortal({
                   setActiveTab('take_exam');
                   setErrorMsg(null);
                 }}
-                className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[44px] px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'take_exam'
                     ? 'border-[#0B53A6] text-[#0B53A6] font-semibold'
                     : 'border-transparent text-[#5C4E3D] hover:text-[#1F1915] hover:border-[#D4C29E]'
@@ -762,6 +819,399 @@ export function StudentExamPortal({
               </button>
             )}
           </div>
+
+          {activeTab !== 'home' && !activeExam && (
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('home');
+                  setErrorMsg(null);
+                }}
+                className="min-h-[44px] px-3.5 py-2 text-xs font-semibold text-[#0B53A6] bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg hover:bg-[#F3E7C9] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>ወደ ዋና ገጽ (ካርዶች) ተመለስ</span>
+              </button>
+            </div>
+          )}
+
+          {/* =================================================================
+              TAB 0: MOBILE-FRIENDLY STUDENT HOME CARD DASHBOARD
+             ================================================================= */}
+          {activeTab === 'home' && (
+            <div className="space-y-5">
+              {/* Today's Priorities / Action Strip */}
+              <div className="border border-[#DFCFAF] rounded-2xl bg-[#FBF4E2]/80 overflow-hidden">
+                <div className="px-4 sm:px-5 py-3 border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#8B1E1E]" />
+                    <h3 className="text-xs sm:text-sm font-bold text-[#8B1E1E]">
+                      ❖ የዛሬ ተግባራት እና ማሳሰቢያዎች ❖
+                    </h3>
+                  </div>
+                  {monthlyDuesConfig && (
+                    <span className="text-[11px] font-mono tabular-nums text-[#5C4E3D]">
+                      ወርሃዊ መዋጮ {monthlyDuesConfig.monthlyAmountEtb} ብር · በወሩ እስከ ቀን {monthlyDuesConfig.dueDayOfMonth}
+                    </span>
+                  )}
+                </div>
+
+                {readyToTakeExamsCount === 0 &&
+                pendingAssignmentsCount === 0 &&
+                !(isResultWindowOpen && visibleAnnualResults.length > 0) &&
+                unreadAlertsCount === 0 &&
+                unreadChatCount === 0 ? (
+                  <p className="px-4 sm:px-5 py-4 text-xs sm:text-sm text-[#4A3E31]">
+                    ለዛሬ የሚጠብቅዎ አስቸኳይ ተግባር የለም — ከታች ካሉት ካርዶች የሚፈልጉትን አገልግሎት ይምረጡ።
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#DFCFAF]">
+                    {!effectiveHideExamsTab && readyToTakeExamsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('take_exam')}
+                        className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FFFDF7] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <FileText className="w-4 h-4 text-[#0B53A6] shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-[#1F1915] truncate">
+                            ክፍት የኦንላይን ፈተናዎች ({readyToTakeExamsCount}) — አሁን ይውሰዱ
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#7D6C57] shrink-0" />
+                      </button>
+                    )}
+
+                    {pendingAssignmentsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('assignments')}
+                        className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FFFDF7] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <BookOpenCheck className="w-4 h-4 text-[#0B53A6] shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-[#1F1915] truncate">
+                            ያልተላከ የቤት ሥራ እና የቃል ጥናት ({pendingAssignmentsCount})
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#7D6C57] shrink-0" />
+                      </button>
+                    )}
+
+                    {isResultWindowOpen && visibleAnnualResults.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('my_grades')}
+                        className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FFFDF7] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Award className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-emerald-900 truncate">
+                            የውጤት መመልከቻ ክፍት ነው — አማካይ {latestAnnualAvg ?? '—'}/100
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-emerald-700 shrink-0" />
+                      </button>
+                    )}
+
+                    {unreadAlertsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('contributions')}
+                        className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FFFDF7] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Coins className="w-4 h-4 text-[#8B1E1E] shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-[#8B1E1E] truncate">
+                            ያልተነበበ የክፍያ እና የግል ማሳሰቢያ ({unreadAlertsCount})
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#8B1E1E] shrink-0" />
+                      </button>
+                    )}
+
+                    {unreadChatCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('student_chat')}
+                        className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FFFDF7] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <MessagesSquare className="w-4 h-4 text-[#0B53A6] shrink-0" />
+                          <span className="text-xs sm:text-sm font-semibold text-[#1F1915] truncate">
+                            አዲስ የተማሪዎች የውይይት መልእክት ({unreadChatCount})
+                          </span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#7D6C57] shrink-0" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Large Touch-Friendly Student Card Grid */}
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+                {!effectiveHideExamsTab && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('take_exam');
+                      setErrorMsg(null);
+                    }}
+                    className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="w-9 h-9 rounded-xl bg-[#0B53A6]/10 text-[#0B53A6] flex items-center justify-center shrink-0">
+                        <FileText className="w-5 h-5" />
+                      </span>
+                      <span className="font-mono text-xs font-bold tabular-nums text-[#0B53A6]">
+                        {readyToTakeExamsCount > 0
+                          ? `${readyToTakeExamsCount} ክፍት`
+                          : `${classRelevantExams.length}`}
+                      </span>
+                    </div>
+                    <div>
+                      <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                        ፈተናዎች
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                        {submissions.length} ተፈትነዋል · {classRelevantExams.length} ጠቅላላ
+                      </p>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('my_grades');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+                      <Award className="w-5 h-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-emerald-800">
+                      {latestAnnualAvg !== null
+                        ? `${latestAnnualAvg}/100`
+                        : certificates.length > 0
+                        ? `${certificates.length} ሰርተፊኬት`
+                        : 'ተቆልፏል'}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      ውጤቴ እና ሰርተፊኬት
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      {isResultWindowOpen ? 'ለ3 ቀን ክፍት ነው' : 'ውጤት ሲፈቀድ ይታያል'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('assignments');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#0B53A6]/10 text-[#0B53A6] flex items-center justify-center shrink-0">
+                      <BookOpenCheck className="w-5 h-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#0B53A6]">
+                      {pendingAssignmentsCount > 0
+                        ? `${pendingAssignmentsCount} አዲስ`
+                        : `${assignments.length}`}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      የቤት ሥራ
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      {assignmentSubmissions.length} ተልኳል · {assignments.length} ጠቅላላ
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('my_attendance');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#FBF4E2] text-[#8B1E1E] border border-[#DFCFAF] flex items-center justify-center shrink-0">
+                      <Calendar className="w-5 h-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#1F1915]">
+                      {attendanceRecords.length > 0
+                        ? `${presentAttendanceCount}/${attendanceRecords.length}`
+                        : '0'}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      ተገኝነት እና ፈቃድ
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      {absenceRequests.length > 0
+                        ? `${absenceRequests.length} የፈቃድ ጥያቄ`
+                        : 'ሳምንታዊ ሪፖርት እና ፈቃድ'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('contributions');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#FDF1D6] text-[#8B1E1E] border border-[#D4C29E] flex items-center justify-center shrink-0">
+                      <Coins className="w-5 h-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#8B1E1E]">
+                      {pendingPaymentCount > 0
+                        ? `${pendingPaymentCount} በመጠበቅ`
+                        : `${contributions.length} ደረሰኝ`}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      መዋጮ እና ክፍያ
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      ደረሰኝ ማውረድ እና ፎቶ መላክ
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('spiritual_qa');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#0B53A6]/10 text-[#0B53A6] flex items-center justify-center shrink-0">
+                      <MessageCircleQuestion className="w-5 h-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold tabular-nums text-[#5C4E3D]">
+                      {answeredQuestionsCount > 0
+                        ? `${answeredQuestionsCount} መልስ`
+                        : `${faqQuestions.length} FAQ`}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      መንፈሳዊ ጥያቄ
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      {myQuestions.length} የእኔ ጥያቄ · {faqQuestions.length} የጋራ
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('student_chat');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#0B53A6]/10 text-[#0B53A6] flex items-center justify-center shrink-0">
+                      <MessagesSquare className="w-5 h-5" />
+                    </span>
+                    <span
+                      className={`font-mono text-xs font-bold tabular-nums ${
+                        unreadChatCount > 0 ? 'text-[#8B1E1E]' : 'text-[#5C4E3D]'
+                      }`}
+                    >
+                      {unreadChatCount > 0
+                        ? `${unreadChatCount} አዲስ`
+                        : `${chatGroupRooms.length + chatDirectRooms.length}`}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      የውይይት ክፍል
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      ከክፍል ጓደኞች እና መምህራን ጋር
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('my_profile');
+                    setErrorMsg(null);
+                  }}
+                  className="min-h-[112px] p-4 rounded-2xl border border-[#DFCFAF] bg-[#FFFDF7] hover:border-[#0B53A6] hover:bg-[#FBF4E2]/70 active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="w-9 h-9 rounded-xl bg-[#FBF4E2] text-[#0B53A6] border border-[#DFCFAF] flex items-center justify-center shrink-0">
+                      <UserCheck className="w-5 h-5" />
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#5C4E3D]">
+                      {profileNeedsCompletion ? 'መረጃ ያሟሉ' : 'ማኅደር'}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                      መገለጫዬ
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                      3×4 ፎቶ · PDF ደረሰኝ · PIN መቀየር
+                    </p>
+                  </div>
+                </button>
+
+                {isActiveDelegate && studentDelegate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('delegate');
+                      setErrorMsg(null);
+                    }}
+                    className="min-h-[112px] p-4 rounded-2xl border border-[#C9973E] bg-[#FBF4E2] hover:border-[#8B1E1E] active:scale-[0.99] transition-all text-left flex flex-col justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="w-9 h-9 rounded-xl bg-[#8B1E1E]/10 text-[#8B1E1E] flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-5 h-5" />
+                      </span>
+                      <span className="text-[11px] font-bold text-[#8B1E1E]">ንቁ</span>
+                    </div>
+                    <div>
+                      <p className="text-sm sm:text-base font-bold text-[#1F1915] leading-snug">
+                        የተወካይ ሥራ
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-[#5C4E3D] mt-0.5 truncate">
+                        {studentDelegate.titleAm}
+                      </p>
+                    </div>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* =================================================================
               TAB 1: ACTIVE ONLINE EXAMS & EXAM-TAKING RUNNER
@@ -1515,8 +1965,9 @@ export function StudentExamPortal({
                                 : CLASS_LEVEL_LABELS[cert.toClassLevel]}
                             </strong>
                           </p>
-                          <p className="text-xs font-mono tabular-nums text-[#5C4E3D]">
-                            አማካይ ውጤት፡ {cert.averageScore}/100 · የተሰጠበት ቀን፡ {cert.issuedDate}
+                          <p className="text-xs text-[#5C4E3D]">
+                            አማካይ ውጤት፡ <span className="font-mono tabular-nums">{cert.averageScore}/100</span> · የተሰጠበት ቀን፡{' '}
+                            {formatIsoToEthiopianAm(cert.issuedDate)}
                           </p>
                           {cert.remarks && (
                             <p className="text-xs text-[#4A3E31] bg-[#FBF4E2] border border-[#DFCFAF] rounded p-2.5">
@@ -1681,8 +2132,8 @@ export function StudentExamPortal({
                             : 'bg-[#FDF2F2] text-[#8B1E1E] border-[#8B1E1E]/35';
                           return (
                             <tr key={att.id} className="hover:bg-[#FBF4E2]/45">
-                              <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#5C4E3D] whitespace-nowrap">
-                                {att.sessionDate}
+                              <td className="py-2.5 px-4 text-xs text-[#5C4E3D] whitespace-nowrap">
+                                {formatIsoToEthiopianAm(att.sessionDate, { includeWeekday: true })}
                               </td>
                               <td className="py-2.5 px-3 font-medium text-[#1F1915]">
                                 {att.sessionTitle}

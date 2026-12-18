@@ -5,6 +5,7 @@ import {
   MemberRegistration,
   StudentAccount,
 } from '../types';
+import { formatDateTimeToEthiopianAm } from '../utils/ethiopianCalendar';
 import { normalizePhoneToKey } from '../utils/validation';
 
 export interface BackendEmailMessage {
@@ -139,20 +140,11 @@ export function buildUpcomingExamAlertContent(params: {
 
   let scheduleText = 'አሁን ክፍት ነው (በፖርታሉ መውሰድ ይችላሉ)';
   if (params.exam.scheduledStartAt) {
-    const dt = new Date(params.exam.scheduledStartAt);
-    if (!Number.isNaN(dt.getTime())) {
-      try {
-        scheduleText = new Intl.DateTimeFormat('am-ET', {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        }).format(dt);
-      } catch {
-        scheduleText = params.exam.scheduledStartAt;
-      }
-    }
+    scheduleText = formatDateTimeToEthiopianAm(params.exam.scheduledStartAt, {
+      includeTime: true,
+      includeWeekday: true,
+      emptyLabel: params.exam.scheduledStartAt,
+    });
   }
 
   const title = `የመጪ ፈተና ማሳሰቢያ፦ ${params.exam.title}`;

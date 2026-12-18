@@ -14,8 +14,10 @@ import {
   recordStudentSessionStart,
   subscribeActiveStudentNotifications,
   subscribeAdmins,
+  subscribeAllAccessCodes,
   subscribeAllAbsenceRequests,
   subscribeAllDelegateRecordedAttendance,
+  subscribeAllDepartmentAccounts,
   subscribeAllDepartmentLocks,
   subscribeAllDepartmentMembers,
   subscribeAllDeptAccessRequests,
@@ -52,6 +54,7 @@ import {
   subscribePropertyLoans,
   subscribePublicFaqQuestions,
   subscribePublishedExams,
+  subscribeRegistrationPaymentConfig,
   subscribeResultVisibilityConfig,
   subscribeServiceRosters,
   subscribeSpiritualQuestionsForStaff,
@@ -91,6 +94,7 @@ import {
   ClassSessionLog,
   ClassTimetableEntry,
   ContactMessage,
+  DepartmentAccount,
   DepartmentLock,
   DepartmentMember,
   DeptAccessRequest,
@@ -108,6 +112,8 @@ import {
   PinResetRequest,
   PropertyItem,
   PropertyLoan,
+  RegistrationAccessCode,
+  RegistrationPaymentConfig,
   ResultVisibilityConfig,
   SchoolExpense,
   ServiceRosterEntry,
@@ -190,6 +196,8 @@ function AppContent() {
   const [studentAccount, setStudentAccount] = useState<StudentAccount | null>(null);
   const [admins, setAdmins] = useState<AdminRecord[]>([]);
   const [departmentMembers, setDepartmentMembers] = useState<DepartmentMember[]>([]);
+  const [departmentAccounts, setDepartmentAccounts] = useState<DepartmentAccount[]>([]);
+  const [accessCodes, setAccessCodes] = useState<RegistrationAccessCode[]>([]);
   const [departmentLocks, setDepartmentLocks] = useState<DepartmentLock[]>([]);
   const [deptAccessRequests, setDeptAccessRequests] = useState<DeptAccessRequest[]>([]);
   const [studentNotifications, setStudentNotifications] = useState<StudentNotification[]>([]);
@@ -208,6 +216,8 @@ function AppContent() {
   const [allExamSubmissions, setAllExamSubmissions] = useState<ExamSubmission[]>([]);
   const [resultVisibility, setResultVisibility] = useState<ResultVisibilityConfig | null>(null);
   const [monthlyDuesConfig, setMonthlyDuesConfig] = useState<MonthlyDuesConfig | null>(null);
+  const [registrationPaymentConfig, setRegistrationPaymentConfig] =
+    useState<RegistrationPaymentConfig | null>(null);
 
   // Student-scoped state for Modules #2, #3, #4, #5
   const [studentCertificates, setStudentCertificates] = useState<StudentCertificate[]>([]);
@@ -281,10 +291,13 @@ function AppContent() {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  const studentRememberRef = useRef<boolean>(getPersistedStudentUid().rememberDevice);
+
   useEffect(() => {
-    const { approvedUid, pendingUid } = getPersistedStudentUid();
+    const { approvedUid, pendingUid, rememberDevice } = getPersistedStudentUid();
+    studentRememberRef.current = rememberDevice;
     if (approvedUid) {
-      persistApprovedStudentUid(approvedUid);
+      persistApprovedStudentUid(approvedUid, rememberDevice);
       setStudentSession((prev) =>
         prev || {
           uid: approvedUid,
@@ -384,14 +397,13 @@ function AppContent() {
 
   // Re-verify persisted phone+password student session in real time against Firestore
   useEffect(() => {
-    const savedUid =
-      studentSession?.uid || window.localStorage.getItem('dtkm_student_uid');
+    const savedUid = studentSession?.uid || getPersistedStudentUid().approvedUid;
     if (!savedUid) return;
     const unsub = subscribeStudentAccountById(
       savedUid,
       (acc) => {
         if (acc && acc.status === 'approved') {
-          persistApprovedStudentUid(acc.id);
+          persistApprovedStudentUid(acc.id, studentRememberRef.current);
           setPendingStudentAccount(null);
           setPersistedPendingUid(null);
           setStudentAccount(acc);
@@ -424,7 +436,7 @@ function AppContent() {
           return;
         }
         if (acc.status === 'approved') {
-          persistApprovedStudentUid(acc.id);
+          persistApprovedStudentUid(acc.id, studentRememberRef.current);
           setPersistedPendingUid(null);
           setPendingStudentAccount(null);
           setStudentAccount(acc);
@@ -614,6 +626,10 @@ function AppContent() {
       setMonthlyDuesConfig,
       () => setMonthlyDuesConfig(null)
     );
+    const unsubRegPayment = subscribeRegistrationPaymentConfig(
+      setRegistrationPaymentConfig,
+      () => setRegistrationPaymentConfig(null)
+    );
     return () => {
       unsubTimetables();
       unsubRosters();
@@ -624,6 +640,7 @@ function AppContent() {
       unsubMarkSchemes();
       unsubResultVisibility();
       unsubMonthlyDues();
+      unsubRegPayment();
     };
   }, []);
 
@@ -875,6 +892,8 @@ function AppContent() {
       setStudentDirectory([]);
       setAdmins([]);
       setDepartmentMembers([]);
+      setDepartmentAccounts([]);
+      setAccessCodes([]);
       setDepartmentLocks([]);
       setDeptAccessRequests([]);
       setAdminNotifications([]);
@@ -936,6 +955,8 @@ function AppContent() {
       setAllRegistrations([]);
       setStudentAccounts([]);
       setAdmins([]);
+      setDepartmentAccounts([]);
+      setAccessCodes([]);
       setDepartmentLocks([]);
       setDeptAccessRequests([]);
       setAdminNotifications([]);
@@ -983,6 +1004,12 @@ function AppContent() {
     );
     const unsubAdmins = subscribeAdmins(setAdmins);
     const unsubDeptMembers = subscribeAllDepartmentMembers(setDepartmentMembers);
+    const unsubDeptAccounts = subscribeAllDepartmentAccounts(setDepartmentAccounts, () =>
+      setDepartmentAccounts([])
+    );
+    const unsubAccessCodes = subscribeAllAccessCodes(setAccessCodes, () =>
+      setAccessCodes([])
+    );
     const unsubLocks = subscribeAllDepartmentLocks(setDepartmentLocks, () => setDepartmentLocks([]));
     const unsubReqs = subscribeAllDeptAccessRequests(setDeptAccessRequests, () =>
       setDeptAccessRequests([])
@@ -1100,6 +1127,8 @@ function AppContent() {
       unsubStudents();
       unsubAdmins();
       unsubDeptMembers();
+      unsubDeptAccounts();
+      unsubAccessCodes();
       unsubLocks();
       unsubReqs();
       unsubAdminNotifs();
@@ -1307,14 +1336,19 @@ function AppContent() {
     await signOut(auth);
   };
 
-  const handleStudentSignInSuccess = useCallback((session: StudentSession) => {
-    if (session.status === 'approved') {
-      persistApprovedStudentUid(session.uid);
-      setPersistedPendingUid(null);
-      setPendingStudentAccount(null);
-      setStudentSession(session);
-    }
-  }, []);
+  const handleStudentSignInSuccess = useCallback(
+    (session: StudentSession, options?: { rememberDevice?: boolean }) => {
+      if (session.status === 'approved') {
+        const remember = options?.rememberDevice ?? true;
+        studentRememberRef.current = remember;
+        persistApprovedStudentUid(session.uid, remember);
+        setPersistedPendingUid(null);
+        setPendingStudentAccount(null);
+        setStudentSession(session);
+      }
+    },
+    []
+  );
 
   const handlePendingStudentAccount = useCallback((account: StudentAccount) => {
     if (account.status === 'pending') {
@@ -1411,8 +1445,11 @@ function AppContent() {
         allExamSubmissions={allExamSubmissions}
         resultVisibility={resultVisibility}
         monthlyDuesConfig={monthlyDuesConfig}
+        registrationPaymentConfig={registrationPaymentConfig}
         admins={admins}
         departmentMembers={departmentMembers}
+        departmentAccounts={departmentAccounts}
+        accessCodes={accessCodes}
         departmentLocks={departmentLocks}
         deptAccessRequests={deptAccessRequests}
         studentNotifications={adminNotifications}
@@ -1528,6 +1565,7 @@ function AppContent() {
       studentResults={studentResults}
       resultVisibility={resultVisibility}
       monthlyDuesConfig={monthlyDuesConfig}
+      registrationPaymentConfig={registrationPaymentConfig}
       studentAttendance={studentAttendance}
       studentAbsenceRequests={studentAbsenceRequests}
       studentNotifications={studentNotifications}

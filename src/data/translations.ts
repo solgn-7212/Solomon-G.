@@ -1,8 +1,9 @@
 import { Department, Language } from '../types';
 
 export const ASSETS = {
-  heroSanctuary: '/src/assets/images/eotc_hero_sanctuary_1795269786562.jpg',
-  heroChurch: '/src/assets/images/hero_debre_tabor_church_1794913539985.jpg',
+  heroSanctuary: '/assets/aistudio/image_196060c1.png',
+  studentGateBackdrop: '/assets/aistudio/WhatsApp_Image_2026-12-18_at_10.53.23_AM_152164b9.jpeg',
+  heroChurch: '/assets/aistudio/image_196060c1.png',
   mezmurInstruments: '/src/assets/images/mezmur_traditional_instruments_1794913539752.jpg',
   geezManuscript: '/src/assets/images/geez_scripture_manuscript_1794913541377.jpg',
   sundaySchoolHall: '/src/assets/images/sunday_school_hall_1794913541754.jpg',
@@ -56,11 +57,11 @@ export const CURATED_GALLERY_ITEMS: CuratedGalleryItem[] = [
   },
   {
     id: 'curated_sanctuary',
-    titleAm: 'የደብረ ታቦር ቅዱስ ሚካኤል መቅደስ ቅጽር',
-    captionAm: 'የሳምንታዊ ጉባኤ እና የጸሎት ሥርዓት የሚካሄድበት የቤተክርስቲያኑ ቅጽር።',
+    titleAm: 'በመሰራት ላይ ያለው የደብረ ታቦር ቅዱስ ሚካኤል ህንጻ ቤተክርስቲያን',
+    captionAm: 'በደብረ ታቦር በመሰራት ላይ የሚገኘው የቅዱስ ሚካኤል ህንጻ ቤተክርስቲያን።',
     category: 'gubae',
     imageUrl: ASSETS.heroSanctuary,
-    takenDate: '2018 ዓ.ም',
+    takenDate: '2019 ዓ.ም',
   },
   {
     id: 'curated_hall',
@@ -78,7 +79,7 @@ export const UI_COPY = {
     brandShort: 'ደብረ ታቦር ቅዱስ ሚካኤል',
     brandFull: 'ደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት',
     nav: {
-      home: 'መነሻ',
+      home: 'ቀዳሚ ገጽ',
       structure: 'መዋቅር',
       teachings: 'ትምህርቶች',
       mezmurs: 'መዝሙራት',

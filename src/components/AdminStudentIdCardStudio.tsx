@@ -274,8 +274,8 @@ function StudentIdCardFace({ student, academicYear, side }: StudentIdCardFacePro
     >
       {/* Top Royal Cobalt & Gold School Brand Header */}
       <div className="bg-[#183A66] text-white px-[3mm] py-[1.7mm] border-b-[0.7mm] border-[#C9973E] flex items-center gap-[2.2mm]">
-        <span className="w-[7.2mm] h-[7.2mm] rounded-full bg-[#FFFDF7] border border-[#C9973E] flex items-center justify-center shrink-0">
-          <EthiopianCrossMark className="w-[4.6mm] h-[4.6mm]" />
+        <span className="w-[7.5mm] h-[7.5mm] rounded-full bg-[#FFFDF7] border border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+          <EthiopianCrossMark className="w-full h-full border-0" />
         </span>
         <div className="min-w-0 flex-1 leading-tight">
           <p className="text-[7.3pt] font-bold text-white truncate">

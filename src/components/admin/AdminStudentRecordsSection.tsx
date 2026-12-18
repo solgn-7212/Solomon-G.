@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
+  AlertTriangle,
   Archive,
   ArrowUpRight,
   CheckCircle2,
@@ -12,15 +13,18 @@ import {
   FileText,
   GraduationCap,
   KeyRound,
+  Landmark,
   Pencil,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Trash2,
   User as UserIcon,
   UserPlus,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { CLASS_LEVEL_LABELS, normalizeClassLevel } from '../../data/educationCurriculum';
 import { pickLang, UI_COPY } from '../../data/translations';
@@ -35,6 +39,7 @@ import {
   deleteStudentAccount,
   fetchAllStudentAccountsForActivity,
   fetchStudentAccountsPage,
+  saveRegistrationPaymentConfig,
   StudentRegistryStats,
 } from '../../services/firestoreService';
 import {
@@ -43,6 +48,7 @@ import {
   Language,
   MemberRegistration,
   PinResetRequest,
+  RegistrationPaymentConfig,
   RegistrationStatus,
   StudentAccount,
   StudentAccountStatus,
@@ -50,7 +56,15 @@ import {
   StudentDirectoryEntry,
   StudentStudyMode,
 } from '../../types';
-import { formatFirestoreUserError } from '../../utils/validation';
+import {
+  formatDateTimeToEthiopianAm,
+  getTodayIsoDate,
+} from '../../utils/ethiopianCalendar';
+import {
+  CLASS_LEVEL_AGE_RULES,
+  evaluateStudentClassEligibility,
+  formatFirestoreUserError,
+} from '../../utils/validation';
 import { AdminStudentIdCardStudio } from '../AdminStudentIdCardStudio';
 import { StudentDelegatesManager } from '../StudentDelegatesManager';
 import { WalkInStudentModal } from './WalkInStudentModal';
@@ -65,17 +79,7 @@ export type StudentRecordsSubTab =
 
 function formatActivityDateTime(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return 'ገና አልገቡም';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toLocaleString();
-  }
+  return formatDateTimeToEthiopianAm(ms, { includeTime: true, emptyLabel: 'ገና አልገቡም' });
 }
 
 function formatActivityRelative(ms?: number): string {
@@ -110,6 +114,7 @@ interface AdminStudentRecordsSectionProps {
   studentDelegates?: StudentDelegate[];
   pinResetRequests?: PinResetRequest[];
   registryStats: StudentRegistryStats;
+  registrationPaymentConfig?: RegistrationPaymentConfig | null;
   subTab: StudentRecordsSubTab;
   onSubTabChange: (tab: StudentRecordsSubTab) => void;
   idCardFocusStudent: StudentAccount | null;
@@ -135,6 +140,7 @@ export function AdminStudentRecordsSection({
   studentDelegates = [],
   pinResetRequests = [],
   registryStats,
+  registrationPaymentConfig = null,
   subTab,
   onSubTabChange,
   idCardFocusStudent,
@@ -206,6 +212,188 @@ export function AdminStudentRecordsSection({
   const [activitySort, setActivitySort] = useState<
     'last_active' | 'most_time' | 'first_login' | 'name'
   >('last_active');
+
+  // Registration payment account config state
+  const [paymentConfigOpen, setPaymentConfigOpen] = useState<boolean>(
+    () => !registrationPaymentConfig?.accountNumber
+  );
+  const [payBankName, setPayBankName] = useState(
+    registrationPaymentConfig?.bankOrChannelName || 'የኢትዮጵያ ንግድ ባንክ (CBE)'
+  );
+  const [payAccountNumber, setPayAccountNumber] = useState(
+    registrationPaymentConfig?.accountNumber || ''
+  );
+  const [payAccountHolder, setPayAccountHolder] = useState(
+    registrationPaymentConfig?.accountHolderName || 'ደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት'
+  );
+  const [paySecondaryChannel, setPaySecondaryChannel] = useState(
+    registrationPaymentConfig?.secondaryChannelName || ''
+  );
+  const [paySecondaryAccount, setPaySecondaryAccount] = useState(
+    registrationPaymentConfig?.secondaryAccountNumber || ''
+  );
+  const [payFeeEtb, setPayFeeEtb] = useState<string>(
+    registrationPaymentConfig?.feeAmountEtb !== undefined
+      ? String(registrationPaymentConfig.feeAmountEtb)
+      : '50'
+  );
+  const [payNote, setPayNote] = useState(registrationPaymentConfig?.note || '');
+  const [payEnabled, setPayEnabled] = useState<boolean>(
+    registrationPaymentConfig?.isEnabled ?? true
+  );
+  const [savingPayConfig, setSavingPayConfig] = useState(false);
+
+  // Pending cross-class payment & eligibility verification state
+  const [verifyPaymentConfirmed, setVerifyPaymentConfirmed] = useState<Record<string, boolean>>({});
+  const [verifyEligibilityConfirmed, setVerifyEligibilityConfirmed] = useState<
+    Record<string, boolean>
+  >({});
+  const [draftClassByStudent, setDraftClassByStudent] = useState<Record<string, ClassLevelKey>>({});
+  const [rejectingStudentId, setRejectingStudentId] = useState<string | null>(null);
+  const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
+  const [verifyingBusyId, setVerifyingBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!registrationPaymentConfig) return;
+    setPayBankName(registrationPaymentConfig.bankOrChannelName || '');
+    setPayAccountNumber(registrationPaymentConfig.accountNumber || '');
+    setPayAccountHolder(registrationPaymentConfig.accountHolderName || '');
+    setPaySecondaryChannel(registrationPaymentConfig.secondaryChannelName || '');
+    setPaySecondaryAccount(registrationPaymentConfig.secondaryAccountNumber || '');
+    setPayFeeEtb(String(registrationPaymentConfig.feeAmountEtb ?? 0));
+    setPayNote(registrationPaymentConfig.note || '');
+    setPayEnabled(registrationPaymentConfig.isEnabled ?? true);
+  }, [registrationPaymentConfig]);
+
+  const pendingVerificationStudents = useMemo(() => {
+    const toMs = (val: StudentAccount['createdAt']): number => {
+      if (!val) return 0;
+      if (typeof val === 'string') {
+        const parsed = Date.parse(val);
+        return Number.isFinite(parsed) ? parsed : 0;
+      }
+      if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+        return (val as { toMillis: () => number }).toMillis();
+      }
+      return 0;
+    };
+    return studentAccounts
+      .filter((s) => s.status === 'pending' || s.status === 'reviewed')
+      .sort((a, b) => {
+        const aHasTx = a.registrationTxId ? 1 : 0;
+        const bHasTx = b.registrationTxId ? 1 : 0;
+        if (aHasTx !== bHasTx) return bHasTx - aHasTx;
+        return toMs(b.createdAt) - toMs(a.createdAt);
+      });
+  }, [studentAccounts]);
+
+  const handleSavePaymentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAuthorized) return;
+    const feeParsed = Number(payFeeEtb);
+
+    setSavingPayConfig(true);
+    try {
+      await saveRegistrationPaymentConfig({
+        bankOrChannelName: payBankName.trim(),
+        accountNumber: payAccountNumber.trim(),
+        accountHolderName: payAccountHolder.trim(),
+        secondaryChannelName: paySecondaryChannel.trim(),
+        secondaryAccountNumber: paySecondaryAccount.trim(),
+        feeAmountEtb: Number.isFinite(feeParsed) ? feeParsed : -1,
+        note: payNote.trim(),
+        isEnabled: payEnabled,
+        updatedByUid: adminUid,
+        updatedByName: adminDisplayName,
+      });
+      setPaymentConfigOpen(false);
+      onNotice(
+        'የምዝገባ ክፍያ አካውንት ቁጥር እና የክፍያ መጠን ተቀምጧል። አዲስ ተማሪዎች ሲመዘገቡ ፊት ለፊት ይታያቸዋል።'
+      );
+    } catch (err) {
+      onError(formatFirestoreUserError(err, 'የምዝገባ ክፍያ አካውንቱን ማስቀመጥ አልተቻለም።'));
+    } finally {
+      setSavingPayConfig(false);
+    }
+  };
+
+  const handleVerifyAndApprovePending = async (acc: StudentAccount) => {
+    const chosenClass = draftClassByStudent[acc.id] ?? normalizeClassLevel(acc.ageGroup);
+    const eligibility = evaluateStudentClassEligibility(acc.age, chosenClass);
+
+    if (acc.registrationTxId && !verifyPaymentConfirmed[acc.id]) {
+      onError(
+        `እባክዎ መጀመሪያ በTransaction ID (${acc.registrationTxId}) ብሩ መግባቱን የሚያረጋግጠውን ሳጥን ይምረጡ።`
+      );
+      return;
+    }
+    if (!eligibility.isEligible && !verifyEligibilityConfirmed[acc.id]) {
+      onError(
+        `የተማሪው ዕድሜ (${acc.age ?? '—'} ዓመት) ለ«${CLASS_LEVEL_LABELS[chosenClass]}» መመዘኛ ስለማይመጥን ክፍሉን ወደ ትክክለኛው ይቀይሩ ወይም የብቃት ማረጋገጫውን ሳጥን ይምረጡ።`
+      );
+      return;
+    }
+
+    setVerifyingBusyId(acc.id);
+    try {
+      await adminUpdateStudentAccount(acc.id, {
+        status: 'approved',
+        department: acc.department,
+        ageGroup: chosenClass,
+        notes: acc.notes,
+        rejectionReason: '',
+      });
+      setPagedAccounts((prev) =>
+        prev.map((row) =>
+          row.id === acc.id
+            ? { ...row, status: 'approved', ageGroup: chosenClass, rejectionReason: '' }
+            : row
+        )
+      );
+      setRejectingStudentId(null);
+      onRefreshCounts();
+      onNotice(
+        `የተማሪ ${acc.fullName} (${acc.phone}) ክፍያ እና የ${CLASS_LEVEL_LABELS[chosenClass]} ብቃት ተረጋግጦ ምዝገባው ጸድቋል።`
+      );
+    } catch (err) {
+      onError(formatFirestoreUserError(err, 'ምዝገባውን ማጽደቅ አልተቻለም።'));
+    } finally {
+      setVerifyingBusyId(null);
+    }
+  };
+
+  const handleRejectPending = async (acc: StudentAccount) => {
+    const reason = (
+      rejectReasonMap[acc.id] ||
+      'በተሰጠው Transaction ID ክፍያው አልተገኘም ወይም ለተመረጠው ክፍል ብቁ አይደለም።'
+    ).trim();
+    const chosenClass = draftClassByStudent[acc.id] ?? normalizeClassLevel(acc.ageGroup);
+
+    setVerifyingBusyId(acc.id);
+    try {
+      await adminUpdateStudentAccount(acc.id, {
+        status: 'rejected',
+        department: acc.department,
+        ageGroup: chosenClass,
+        notes: acc.notes,
+        rejectionReason: reason,
+      });
+      setPagedAccounts((prev) =>
+        prev.map((row) =>
+          row.id === acc.id
+            ? { ...row, status: 'rejected', ageGroup: chosenClass, rejectionReason: reason }
+            : row
+        )
+      );
+      setRejectingStudentId(null);
+      onRefreshCounts();
+      onNotice(`የተማሪ ${acc.fullName} ምዝገባ ከምክንያት ጋር ውድቅ ተደርጓል።`);
+    } catch (err) {
+      onError(formatFirestoreUserError(err, 'ምዝገባውን ውድቅ ማድረግ አልተቻለም።'));
+    } finally {
+      setVerifyingBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (externalOpenWalkInTick > 0) {
@@ -400,7 +588,7 @@ export function AdminStudentRecordsSection({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `DTKM_Student_Activity_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `DTKM_Student_Activity_${getTodayIsoDate()}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -691,7 +879,7 @@ export function AdminStudentRecordsSection({
       const csvContent = `\uFEFF${headers.map(csvCell).join(',')}\n${rows.join('\n')}`;
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
-      const dateStr = new Date().toISOString().slice(0, 10);
+      const dateStr = getTodayIsoDate();
       const link = document.createElement('a');
       link.href = url;
       link.download = `DTKM_Students_${dateStr}.csv`;
@@ -817,6 +1005,432 @@ export function AdminStudentRecordsSection({
       {/* Sub-view 1: Student Accounts Directory & Legacy Registrations */}
       {subTab === 'directory' && (
         <div className="space-y-4">
+          {/* Registration Payment Account Configuration (Shown upfront to new students) */}
+          <div className="bg-[#FFFDF7] border border-[#C9973E]/70 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 bg-[#FBF4E2] border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-[#0B53A6] text-[#F6E9CB] flex items-center justify-center shrink-0">
+                  <Landmark className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs sm:text-sm font-bold text-[#1A1612]">
+                    የምዝገባ ክፍያ አካውንት ቅንብር (ለተማሪዎች ፊት ለፊት የሚታይ)
+                  </h4>
+                  <p className="text-[11px] sm:text-xs text-[#5C4E3D] truncate">
+                    {registrationPaymentConfig?.accountNumber ? (
+                      <>
+                        <span className="font-semibold text-[#0B53A6]">
+                          {registrationPaymentConfig.bankOrChannelName}
+                        </span>
+                        {' · '}
+                        <span className="font-mono font-bold text-[#1A1612]">
+                          {registrationPaymentConfig.accountNumber}
+                        </span>
+                        {' · '}
+                        <span className="font-bold text-[#8B1E1E]">
+                          {registrationPaymentConfig.feeAmountEtb} ብር
+                        </span>
+                        {' · '}
+                        <span>
+                          {registrationPaymentConfig.isEnabled ? 'ክፍት (ንቁ)' : 'ተዘግቷል'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[#8B1E1E] font-semibold">
+                        የምዝገባ ክፍያ አካውንት ቁጥር ገና አልተቀመጠም — ተማሪዎች በTransaction ID እንዲከፍሉ ያስገቡ።
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentConfigOpen((prev) => !prev)}
+                className="h-8 px-3 text-xs font-bold bg-[#0B53A6] hover:bg-[#09458B] text-white rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{paymentConfigOpen ? 'ቅንብሩን ዝጋ' : 'አካውንት አዘጋጅ / ቀይር'}</span>
+              </button>
+            </div>
+
+            {paymentConfigOpen && (
+              <form onSubmit={handleSavePaymentConfig} className="p-4 space-y-3 bg-[#FFFDF7]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      ዋና ባንክ ወይም የክፍያ መንገድ <span className="text-[#8B1E1E]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={payBankName}
+                      onChange={(e) => setPayBankName(e.target.value)}
+                      placeholder="ለምሳሌ፡ የኢትዮጵያ ንግድ ባንክ (CBE)"
+                      className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      አካውንት ቁጥር / ስልክ <span className="text-[#8B1E1E]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={60}
+                      value={payAccountNumber}
+                      onChange={(e) => setPayAccountNumber(e.target.value)}
+                      placeholder="ለምሳሌ፡ 1000123456789"
+                      className="w-full h-9 px-3 text-xs sm:text-sm font-mono bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      የአካውንቱ ባለቤት ስም <span className="text-[#8B1E1E]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={payAccountHolder}
+                      onChange={(e) => setPayAccountHolder(e.target.value)}
+                      placeholder="ለምሳሌ፡ ደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት"
+                      className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      ተጨማሪ የክፍያ መንገድ (አማራጭ)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={paySecondaryChannel}
+                      onChange={(e) => setPaySecondaryChannel(e.target.value)}
+                      placeholder="ለምሳሌ፡ ቴሌብር (Telebirr)"
+                      className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      ተጨማሪ አካውንት / ስልክ (አማራጭ)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={paySecondaryAccount}
+                      onChange={(e) => setPaySecondaryAccount(e.target.value)}
+                      placeholder="ለምሳሌ፡ 0912345678"
+                      className="w-full h-9 px-3 text-xs sm:text-sm font-mono bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      የምዝገባ ክፍያ መጠን (በብር) <span className="text-[#8B1E1E]">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000}
+                      step={1}
+                      required
+                      value={payFeeEtb}
+                      onChange={(e) => setPayFeeEtb(e.target.value)}
+                      className="w-full h-9 px-3 text-xs sm:text-sm font-mono bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <div className="sm:col-span-7">
+                    <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                      ለተመዝጋቢው የሚታይ መመሪያ (አማራጭ)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={payNote}
+                      onChange={(e) => setPayNote(e.target.value)}
+                      placeholder="ለምሳሌ፡ ክፍያ ከፈጸሙ በኋላ ከባንክ የተላከውን Transaction ID ያስገቡ።"
+                      className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-[#D4C29E] rounded-lg focus:border-[#0B53A6] focus:outline-none"
+                    />
+                  </div>
+                  <label className="sm:col-span-3 h-9 px-3 bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg inline-flex items-center gap-2 text-xs font-semibold text-[#1A1612] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={payEnabled}
+                      onChange={(e) => setPayEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#0B53A6]"
+                    />
+                    <span>በTransaction ID ምዝገባ ክፍት ይሁን</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingPayConfig}
+                    className="sm:col-span-2 h-9 px-4 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingPayConfig ? 'በማስቀመጥ...' : 'አካውንቱን አስቀምጥ'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* Cross-Class Pending Payment & Class Eligibility Verification Queue */}
+          {pendingVerificationStudents.length > 0 && (
+            <div className="bg-[#FFFDF7] border-2 border-[#8B1E1E]/45 rounded-xl overflow-hidden shadow-xs">
+              <div className="px-4 py-3 bg-[#8B1E1E] text-white flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#F6E9CB] shrink-0" />
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-bold">
+                      ክፍያ (Transaction ID) እና የክፍል ብቃት ማረጋገጫ የሚጠብቁ አዲስ ተማሪዎች (
+                      {pendingVerificationStudents.length})
+                    </h4>
+                    <p className="text-[11px] text-[#F6E9CB]/90">
+                      ብሩ መግባቱን እና የተማሪው ዕድሜ ለተመረጠው ክፍል ብቁ መሆኑን አረጋግጠው ያጽድቁ ወይም ክፍሉን ያስተካክሉ።
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 text-[11px] font-bold bg-white/15 border border-white/25 rounded-md font-mono tabular-nums">
+                  በመጠባበቅ ላይ፡ {pendingVerificationStudents.length}
+                </span>
+              </div>
+
+              <div className="divide-y divide-[#DFCFAF] max-h-[540px] overflow-y-auto">
+                {pendingVerificationStudents.map((acc) => {
+                  const chosenClass =
+                    draftClassByStudent[acc.id] ?? normalizeClassLevel(acc.ageGroup);
+                  const eligibility = evaluateStudentClassEligibility(acc.age, chosenClass);
+                  const txPaid = Boolean(verifyPaymentConfirmed[acc.id]);
+                  const eligOk = Boolean(verifyEligibilityConfirmed[acc.id]);
+                  const isBusy = verifyingBusyId === acc.id;
+                  const isRejectOpen = rejectingStudentId === acc.id;
+
+                  return (
+                    <div key={acc.id} className="p-3.5 sm:p-4 bg-[#FFFDF7] space-y-3">
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                        {/* Student Info + Payment Proof + Age/Class Eligibility */}
+                        <div className="space-y-2 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenDossier(acc, false)}
+                              className="text-sm font-bold text-[#0B53A6] hover:underline cursor-pointer"
+                            >
+                              {acc.fullName}
+                            </button>
+                            <span className="font-mono text-xs font-semibold text-[#3D3329] bg-[#FBF4E2] px-2 py-0.5 rounded border border-[#DFCFAF]">
+                              {acc.phone}
+                            </span>
+                            {typeof acc.age === 'number' && (
+                              <span className="text-xs font-bold text-[#1A1612] bg-[#F3E7C9] px-2 py-0.5 rounded border border-[#D4C29E]">
+                                ዕድሜ፡ {acc.age} ዓመት
+                              </span>
+                            )}
+                            <span className="text-[11px] font-semibold text-[#5C4E3D]">
+                              {acc.baptismalName ? `ክርስትና፡ ${acc.baptismalName}` : ''}
+                            </span>
+                          </div>
+
+                          {/* Transaction ID & Payment Proof Box */}
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            {acc.registrationTxId ? (
+                              <div className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#EFF6FF] border border-[#0B53A6]/30 text-[#0B53A6]">
+                                <span className="font-semibold">Transaction ID:</span>
+                                <span className="font-mono font-bold text-[#1A1612] select-all">
+                                  {acc.registrationTxId}
+                                </span>
+                                {acc.registrationPaymentChannel && (
+                                  <span className="text-[#4A3E31]">
+                                    · {acc.registrationPaymentChannel}
+                                  </span>
+                                )}
+                                {typeof acc.registrationFeeEtb === 'number' && (
+                                  <span className="font-bold text-[#8B1E1E]">
+                                    · {acc.registrationFeeEtb} ብር
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center px-2.5 py-1 rounded bg-[#FBF4E2] border border-[#DFCFAF] text-[#5C4E3D]">
+                                {acc.accessCodeId
+                                  ? 'በአስተዳደር ኮድ የተመዘገበ'
+                                  : 'ያለ Transaction ID የተመዘገበ'}
+                              </span>
+                            )}
+
+                            {/* Class Age Eligibility Badge */}
+                            <div
+                              className={`inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                                eligibility.isEligible
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-amber-50 border-amber-300 text-amber-900'
+                              }`}
+                            >
+                              {eligibility.isEligible ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              )}
+                              <span>{eligibility.messageAm}</span>
+                              {!eligibility.isEligible && eligibility.recommendedClass && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftClassByStudent((prev) => ({
+                                      ...prev,
+                                      [acc.id]: eligibility.recommendedClass!,
+                                    }))
+                                  }
+                                  className="ml-1 px-2 py-0.5 text-[11px] font-bold bg-[#0B53A6] hover:bg-[#09458B] text-white rounded cursor-pointer"
+                                >
+                                  ወደ {eligibility.recommendedLabelAm} ቀይር
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Admin Two-Step Verification Checkboxes */}
+                          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1 text-xs">
+                            {acc.registrationTxId && (
+                              <label className="inline-flex items-center gap-2 font-semibold text-[#1A1612] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={txPaid}
+                                  onChange={(e) =>
+                                    setVerifyPaymentConfirmed((prev) => ({
+                                      ...prev,
+                                      [acc.id]: e.target.checked,
+                                    }))
+                                  }
+                                  className="w-4 h-4 accent-emerald-700 cursor-pointer"
+                                />
+                                <span>
+                                  በTransaction ID (<span className="font-mono">{acc.registrationTxId}</span>) ብሩ መግባቱን አረጋግጫለሁ
+                                </span>
+                              </label>
+                            )}
+
+                            <label className="inline-flex items-center gap-2 font-semibold text-[#1A1612] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={eligOk}
+                                onChange={(e) =>
+                                  setVerifyEligibilityConfirmed((prev) => ({
+                                    ...prev,
+                                    [acc.id]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 accent-[#0B53A6] cursor-pointer"
+                              />
+                              <span>
+                                ለ«{CLASS_LEVEL_LABELS[chosenClass]}» ({CLASS_LEVEL_AGE_RULES[chosenClass].ageRangeAm}) ብቁ መሆኑን አረጋግጫለሁ
+                              </span>
+                            </label>
+                          </div>
+                        </div>
+
+                        {/* Class Selector & Verify Actions */}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <select
+                            aria-label="የተማሪ ክፍል ምርጫ"
+                            value={chosenClass}
+                            disabled={isBusy}
+                            onChange={(e) =>
+                              setDraftClassByStudent((prev) => ({
+                                ...prev,
+                                [acc.id]: e.target.value as ClassLevelKey,
+                              }))
+                            }
+                            className="h-9 px-2.5 text-xs font-semibold border border-[#D4C29E] rounded-lg bg-white text-[#1F1915] focus:border-[#0B53A6] focus:outline-none"
+                          >
+                            <option value="kedamay">{t.register.ageOptions.kedamay}</option>
+                            <option value="kaelay">{t.register.ageOptions.kaelay}</option>
+                            <option value="salsay">{t.register.ageOptions.salsay}</option>
+                            <option value="rabay">{t.register.ageOptions.rabay}</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onOpenDossier(acc, false)}
+                            className="h-9 px-3 text-xs font-semibold bg-[#FBF4E2] hover:bg-[#F3E5C2] text-[#0B53A6] border border-[#C9973E] rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>ማኅደር</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyAndApprovePending(acc)}
+                            className="h-9 px-3.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isBusy
+                                ? 'በማጽደቅ...'
+                                : acc.registrationTxId
+                                ? 'ብሩ ገብቷል እና ብቁ ነው — አጽድቅ'
+                                : 'ብቁ ነው — አጽድቅ'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setRejectingStudentId((prev) => (prev === acc.id ? null : acc.id))
+                            }
+                            className="h-9 px-3 text-xs font-semibold bg-[#FDF2F2] hover:bg-red-100 text-[#8B1E1E] border border-[#8B1E1E]/35 rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>ውድቅ አድርግ</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isRejectOpen && (
+                        <div className="pt-2 border-t border-[#DFCFAF] flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            maxLength={400}
+                            value={rejectReasonMap[acc.id] ?? ''}
+                            onChange={(e) =>
+                              setRejectReasonMap((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                            }
+                            placeholder="ምክንያት (ለምሳሌ፡ የTransaction ID ክፍያ አልተገኘም ወይም ለክፍሉ ብቁ አይደለም)..."
+                            className="flex-1 min-w-[240px] h-9 px-3 text-xs bg-white border border-[#8B1E1E]/40 rounded-lg focus:outline-none focus:border-[#8B1E1E]"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRejectPending(acc)}
+                            className="h-9 px-3.5 text-xs font-bold bg-[#8B1E1E] hover:bg-[#6E1717] text-white rounded-lg cursor-pointer disabled:opacity-60"
+                          >
+                            ውድቅ አድርግ እና አስቀምጥ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRejectingStudentId(null)}
+                            className="h-9 px-3 text-xs bg-[#FBF4E2] border border-[#D4C29E] rounded-lg cursor-pointer"
+                          >
+                            ተው
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Dedicated Class-Only Selector Buttons (Never mix all classes together) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(['kedamay', 'kaelay', 'salsay', 'rabay'] as ClassLevelKey[]).map((cls) => {
@@ -1170,6 +1784,14 @@ export function AdminStudentRecordsSection({
                                       </span>
                                     )}
                                   </p>
+                                  {acc.registrationTxId && (
+                                    <p className="text-[11px] font-mono text-[#0B53A6] mt-0.5 truncate max-w-[260px]">
+                                      TX: {acc.registrationTxId}
+                                      {typeof acc.registrationFeeEtb === 'number'
+                                        ? ` (${acc.registrationFeeEtb} ብር)`
+                                        : ''}
+                                    </p>
+                                  )}
                                   {acc.status === 'rejected' && acc.rejectionReason && (
                                     <p className="text-[11px] text-[#8B1E1E] mt-0.5 truncate max-w-[260px]">
                                       ምክንያት፡ {acc.rejectionReason}
@@ -1183,14 +1805,23 @@ export function AdminStudentRecordsSection({
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap text-xs text-[#3D3329] tabular-nums">
                               {acc.gender || typeof acc.age === 'number' ? (
-                                <span>
-                                  {acc.gender === 'male'
-                                    ? 'ወንድ'
-                                    : acc.gender === 'female'
-                                    ? 'ሴት'
-                                    : '—'}
-                                  {typeof acc.age === 'number' ? ` · ${acc.age} ዓመት` : ''}
-                                </span>
+                                <div>
+                                  <span>
+                                    {acc.gender === 'male'
+                                      ? 'ወንድ'
+                                      : acc.gender === 'female'
+                                      ? 'ሴት'
+                                      : '—'}
+                                    {typeof acc.age === 'number' ? ` · ${acc.age} ዓመት` : ''}
+                                  </span>
+                                  {acc.status !== 'approved' &&
+                                    typeof acc.age === 'number' &&
+                                    !evaluateStudentClassEligibility(acc.age, acc.ageGroup).isEligible && (
+                                      <p className="text-[10px] font-bold text-amber-800 mt-0.5">
+                                        ⚠ ከክፍል ዕድሜ ውጭ
+                                      </p>
+                                    )}
+                                </div>
                               ) : (
                                 <span className="text-[#8B7A63]">—</span>
                               )}

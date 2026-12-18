@@ -14,6 +14,11 @@ import {
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
 import { DEPT_WORKSPACE_CONFIGS } from '../data/departmentWorkspaces';
 import {
+  formatIsoToEthiopianAm,
+  getTodayIsoDate,
+} from '../utils/ethiopianCalendar';
+import { EthiopianDateInput } from './EthiopianDateInput';
+import {
   CLASS_LEVEL_LABELS,
   normalizeClassLevel,
   OFFICIAL_CLASS_CURRICULA,
@@ -82,11 +87,7 @@ const ATTENDANCE_STATUS_META: Record<
 };
 
 function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getTodayIsoDate();
 }
 
 export function DepartmentAttendancePanel({
@@ -425,7 +426,9 @@ export function DepartmentAttendancePanel({
         },
         recordsById
       );
-      setNoticeMsg(`የ${sessionDate} ተገኝነት (${savedCount} ተማሪዎች) ተቀምጧል።`);
+      setNoticeMsg(
+        `የ${formatIsoToEthiopianAm(sessionDate, { includeWeekday: true })} ተገኝነት (${savedCount} ተማሪዎች) ተቀምጧል።`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'ተገኝነቱን ማስቀመጥ አልተቻለም።');
     } finally {
@@ -469,14 +472,13 @@ export function DepartmentAttendancePanel({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-semibold text-[#4A3E31] mb-1">
-              ቀን
+              ቀን (በኢ.ዘ.)
             </label>
-            <input
-              type="date"
-              required
+            <EthiopianDateInput
               value={sessionDate}
-              onChange={(e) => setSessionDate(e.target.value)}
-              className="w-full px-3 py-1.5 text-xs sm:text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono text-[#1F1915]"
+              onChange={setSessionDate}
+              compact
+              required
             />
           </div>
 
@@ -717,7 +719,9 @@ export function DepartmentAttendancePanel({
                 onClick={() => setShowRawHistory((prev) => !prev)}
                 className="text-xs font-semibold text-[#8B1E1E] hover:underline cursor-pointer print:hidden"
               >
-                {showRawHistory ? 'ዝርዝር ደብቅ' : `የ${sessionDate} መዝገቦችን አጥፋ/እይ`}
+                {showRawHistory
+                  ? 'ዝርዝር ደብቅ'
+                  : `የ${formatIsoToEthiopianAm(sessionDate)} መዝገቦችን አጥፋ/እይ`}
               </button>
             )}
           </div>
@@ -736,7 +740,7 @@ export function DepartmentAttendancePanel({
                 >
                   <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     <span className="font-mono font-bold text-[#8B1E1E] tabular-nums">
-                      {sess.sessionDate}
+                      {formatIsoToEthiopianAm(sess.sessionDate, { includeWeekday: true })}
                     </span>
                     <span className="font-semibold text-[#1F1915] truncate">
                       {sess.sessionTitle}

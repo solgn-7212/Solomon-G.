@@ -557,6 +557,9 @@
           "pattern": "^[0-9]+$"
         },
         "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "accessCodeId": { "type": "string", "maxLength": 64 },
         "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
         "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
         "firstName": { "type": "string", "minLength": 0, "maxLength": 40 },
@@ -592,6 +595,13 @@
           "type": "object",
           "description": "Full 6-section Ethiopian Orthodox Sunday School registration dossier (photo, optional contact email, address, emergency contact, family, spiritual info, education, talents, oath & signature)."
         },
+        "registrationTxId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "registrationTxKey": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[A-Z0-9]+$" },
+        "registrationPaymentChannel": {
+          "type": "string",
+          "enum": ["telebirr", "cbe_bank", "cbe_birr", "abyssinia_bank", "other"]
+        },
+        "registrationFeeEtb": { "type": "number" },
         "status": {
           "type": "string",
           "enum": ["pending", "reviewed", "approved", "rejected", "archived"]
@@ -1547,6 +1557,9 @@
       "properties": {
         "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
         "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "accessCodeId": { "type": "string", "maxLength": 64 },
         "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
         "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
         "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -2286,6 +2299,9 @@
       "properties": {
         "phoneKey": { "type": "string", "minLength": 9, "maxLength": 15, "pattern": "^[0-9]+$" },
         "phone": { "type": "string", "minLength": 9, "maxLength": 24 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "accessCodeId": { "type": "string", "maxLength": 64 },
         "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
         "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
@@ -2376,6 +2392,143 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RegistrationPaymentSetting": {
+      "title": "RegistrationPaymentSetting",
+      "description": "Admin-configured Sunday School bank/Telebirr account details and registration fee shown upfront during student registration (schoolSettings/registrationPayment).",
+      "type": "object",
+      "properties": {
+        "bankOrChannelName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "accountNumber": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "accountHolderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "secondaryChannelName": { "type": "string", "maxLength": 80 },
+        "secondaryAccountNumber": { "type": "string", "maxLength": 64 },
+        "feeAmountEtb": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "isEnabled": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "bankOrChannelName",
+        "accountNumber",
+        "accountHolderName",
+        "feeAmountEtb",
+        "isEnabled",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RegistrationTxLock": {
+      "title": "RegistrationTxLock",
+      "description": "Zero-PII uniqueness lock keyed by normalized Transaction ID (txKey) preventing duplicate use of the same registration payment Transaction ID.",
+      "type": "object",
+      "properties": {
+        "txKey": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[A-Z0-9]+$" },
+        "accountId": { "type": "string", "minLength": 13, "maxLength": 24, "pattern": "^stu_[0-9]{9,15}$" },
+        "status": { "type": "string", "enum": ["pending", "approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txKey", "accountId", "status", "createdAt", "updatedAt"]
+    },
+    "RegistrationAccessCode": {
+      "title": "RegistrationAccessCode",
+      "description": "Admin-issued access code scoped to one of the 7 departments, teacher, student, or parent registration, keyed by ac_{sha256_prefix}.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["department", "teacher", "student", "parent"] },
+        "department": {
+          "type": "string",
+          "enum": ["", "education_training", "mezmur_arts", "hr_admin", "program_gubae", "finance_property", "info_relations", "planning_dev"]
+        },
+        "codeDisplay": { "type": "string", "minLength": 4, "maxLength": 48 },
+        "codeHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 120 },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "autoApprove": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "revoked", "exhausted"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastUsedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "role",
+        "department",
+        "codeDisplay",
+        "codeHash",
+        "label",
+        "maxUses",
+        "usedCount",
+        "autoApprove",
+        "status",
+        "createdByUid",
+        "lastUsedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DepartmentAccount": {
+      "title": "DepartmentAccount",
+      "description": "Standalone department staff account registered with an Admin-issued Department Access Code and username/password, strictly isolated to one of the 7 official departments.",
+      "type": "object",
+      "properties": {
+        "department": {
+          "type": "string",
+          "enum": ["education_training", "mezmur_arts", "hr_admin", "program_gubae", "finance_property", "info_relations", "planning_dev"]
+        },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "virtualEmail": { "type": "string", "minLength": 10, "maxLength": 160 },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "accessCodeId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["approved", "suspended"] },
+        "lastLoginAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "department",
+        "username",
+        "usernameLower",
+        "fullName",
+        "roleTitle",
+        "phone",
+        "virtualEmail",
+        "passwordSalt",
+        "passwordHash",
+        "accessCodeId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameIndexEntry": {
+      "title": "UsernameIndexEntry",
+      "description": "Zero-PII uniqueness index mapping lowercase usernames to portal role, optional department, and account ID.",
+      "type": "object",
+      "properties": {
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "role": { "type": "string", "enum": ["department", "teacher", "student", "parent"] },
+        "department": {
+          "type": "string",
+          "enum": ["", "education_training", "mezmur_arts", "hr_admin", "program_gubae", "finance_property", "info_relations", "planning_dev"]
+        },
+        "accountId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usernameLower", "role", "department", "accountId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -2557,7 +2710,11 @@
     },
     "/schoolSettings/{settingId}": {
       "schema": { "$ref": "#/entities/ResultVisibilitySetting" },
-      "description": "School-wide administrative settings including the 3-day student result visibility window (resultVisibility) and monthly dues reminder schedule (monthlyDues)."
+      "description": "School-wide administrative settings including result visibility (resultVisibility), monthly dues (monthlyDues), and student registration payment account details (registrationPayment)."
+    },
+    "/registrationTxLocks/{txKey}": {
+      "schema": { "$ref": "#/entities/RegistrationTxLock" },
+      "description": "Zero-PII uniqueness index keyed by normalized Transaction ID (txKey) blocking duplicate student registration payment transactions."
     },
     "/parentAccounts/{accountId}": {
       "schema": { "$ref": "#/entities/ParentAccount" },
@@ -2566,6 +2723,18 @@
     "/parentComments/{commentId}": {
       "schema": { "$ref": "#/entities/ParentComment" },
       "description": "Admin and teacher feedback comments sent about specific students for their parents to view and acknowledge."
+    },
+    "/accessCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RegistrationAccessCode" },
+      "description": "Admin-issued registration access codes replacing SMS OTP for the 7 departments, teachers, students, and parents."
+    },
+    "/departmentAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/DepartmentAccount" },
+      "description": "Standalone department staff accounts registered with an Admin Department Access Code and username/password."
+    },
+    "/usernameIndex/{indexId}": {
+      "schema": { "$ref": "#/entities/UsernameIndexEntry" },
+      "description": "Zero-PII unique username lookup index resolving username logins across departments, teachers, students, and parents."
     }
   }
 }

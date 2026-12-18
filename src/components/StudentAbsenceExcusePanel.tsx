@@ -8,6 +8,8 @@ import {
 } from '../types';
 import { CLASS_LEVEL_LABELS, normalizeClassLevel } from '../data/educationCurriculum';
 import { createAbsenceRequest } from '../services/firestoreService';
+import { formatIsoToEthiopianAm, getTodayIsoDate } from '../utils/ethiopianCalendar';
+import { EthiopianDateInput } from './EthiopianDateInput';
 
 interface StudentAbsenceExcusePanelProps {
   studentSession: StudentSession;
@@ -33,7 +35,7 @@ function getDefaultUpcomingWeekendDate(studyMode: 'regular' | 'distance'): strin
   const targetDay = studyMode === 'distance' ? 0 : now.getDay() === 6 ? 6 : 0;
   const diff = (targetDay - now.getDay() + 7) % 7 || 7;
   const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
-  return target.toISOString().slice(0, 10);
+  return getTodayIsoDate(target);
 }
 
 export const StudentAbsenceExcusePanel: React.FC<StudentAbsenceExcusePanelProps> = ({
@@ -110,14 +112,12 @@ export const StudentAbsenceExcusePanel: React.FC<StudentAbsenceExcusePanelProps>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-bold text-[#4A3E31] mb-1">
-                የሚቀሩበት ቀን
+                የሚቀሩበት ቀን (በኢ.ዘ.)
               </label>
-              <input
-                type="date"
+              <EthiopianDateInput
                 value={absenceDate}
-                onChange={(e) => setAbsenceDate(e.target.value)}
+                onChange={setAbsenceDate}
                 required
-                className="w-full px-3 py-2 rounded-xl border border-[#DFCFAF] bg-white text-sm text-[#1F1915] font-mono focus:outline-none focus:ring-2 focus:ring-[#143A6B]/30"
               />
             </div>
 
@@ -212,7 +212,7 @@ export const StudentAbsenceExcusePanel: React.FC<StudentAbsenceExcusePanelProps>
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E5D48]">
                     <span className="font-mono font-bold text-[#143A6B] tabular-nums">
-                      {req.absenceDate}
+                      {formatIsoToEthiopianAm(req.absenceDate, { includeWeekday: true })}
                     </span>
                     <span>·</span>
                     <span className="font-semibold text-[#4A3E31]">

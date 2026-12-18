@@ -8,6 +8,7 @@ import {
   AssignmentTaskType,
   StudentSession,
 } from '../../types';
+import { formatIsoToEthiopianAm } from '../../utils/ethiopianCalendar';
 
 interface StudentAssignmentsPanelProps {
   studentSession: StudentSession;
@@ -201,8 +202,8 @@ export function StudentAssignmentsPanel({
                       <span className="text-[#DFCFAF]">|</span>
                       <span className="text-[#0B53A6]">{item.subjectLabel}</span>
                       <span className="text-[#DFCFAF]">|</span>
-                      <span className="font-mono tabular-nums text-[#5C4E3D]">
-                        ማስረከቢያ፡ {item.dueDate}
+                      <span className="text-[#5C4E3D]">
+                        ማስረከቢያ፡ {formatIsoToEthiopianAm(item.dueDate, { includeWeekday: true })}
                       </span>
                     </div>
                     <h4 className="text-base font-bold text-[#1F1915]">

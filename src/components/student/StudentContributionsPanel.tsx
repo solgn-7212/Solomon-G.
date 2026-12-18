@@ -31,7 +31,10 @@ import {
   StudentPaymentSubmission,
   StudentSession,
 } from '../../types';
-import { computeMonthlyPaymentReminderStatus } from '../../utils/ethiopianCalendar';
+import {
+  computeMonthlyPaymentReminderStatus,
+  formatIsoToEthiopianAm,
+} from '../../utils/ethiopianCalendar';
 import { downloadContributionReceiptPdf } from '../../utils/pdfGenerator';
 import {
   compressPaymentScreenshot,
@@ -756,8 +759,8 @@ export function StudentContributionsPanel({
                     <td className="px-4 py-3 text-[#5C4E3D] whitespace-nowrap">
                       {METHOD_LABELS[item.paymentMethod]}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-[#5C4E3D] tabular-nums whitespace-nowrap">
-                      {item.paidDate}
+                    <td className="px-4 py-3 text-xs text-[#5C4E3D] whitespace-nowrap">
+                      {formatIsoToEthiopianAm(item.paidDate)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono font-bold text-[#1F1915] tabular-nums whitespace-nowrap">
                       {item.amountEtb.toLocaleString()} ብር

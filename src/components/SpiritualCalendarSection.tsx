@@ -187,15 +187,7 @@ export function SpiritualCalendarSection({ compact = false }: SpiritualCalendarS
             <div className="md:col-span-5 space-y-1">
               <div className="flex items-center gap-2 text-xs font-bold text-[#8B1E1E]">
                 <Sun className="w-4 h-4 text-[#0B53A6] shrink-0" />
-                <span>ዛሬ (TODAY)</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-[#5C4E3D] font-normal">
-                  {todayGregorian.toLocaleDateString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })}
-                </span>
+                <span>ዛሬ (የኢትዮጵያ ዘመን አቆጣጠር)</span>
               </div>
               <p className="text-lg sm:text-xl font-bold text-[#0B53A6] tabular-nums">
                 {formatEthiopicDateAm(todayEth)}

@@ -19,6 +19,8 @@ import {
   StudentAccount,
   StudentDirectoryEntry,
 } from '../../types';
+import { formatIsoToEthiopianAm, getTodayIsoDate } from '../../utils/ethiopianCalendar';
+import { EthiopianDateInput } from '../EthiopianDateInput';
 
 interface AdminAssignmentsSectionProps {
   user: User;
@@ -65,7 +67,7 @@ export function AdminAssignmentsSection({
   const [taskType, setTaskType] = useState<AssignmentTaskType>('oral_exam');
   const [classLevel, setClassLevel] = useState<ExamClassLevel>('all');
   const [subjectLabel, setSubjectLabel] = useState('ነገረ ሃይማኖት');
-  const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(() => getTodayIsoDate());
   const [maxScore, setMaxScore] = useState(20);
   const [status, setStatus] = useState<AssignmentStatus>('open');
   const [saving, setSaving] = useState(false);
@@ -121,7 +123,7 @@ export function AdminAssignmentsSection({
     setTaskType('oral_exam');
     setClassLevel(isClassRestricted ? visibleClasses[0] || 'kedamay' : 'all');
     setSubjectLabel('ነገረ ሃይማኖት');
-    setDueDate(new Date().toISOString().slice(0, 10));
+    setDueDate(getTodayIsoDate());
     setMaxScore(20);
     setStatus('open');
     setFormOpen(true);
@@ -352,17 +354,15 @@ export function AdminAssignmentsSection({
                   className="w-full px-3 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-                    የመጨረሻ ቀን
+                    የመጨረሻ ቀን (በኢ.ዘ.)
                   </label>
-                  <input
-                    type="date"
-                    required
+                  <EthiopianDateInput
                     value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
+                    onChange={setDueDate}
+                    compact
                   />
                 </div>
                 <div>
@@ -376,7 +376,7 @@ export function AdminAssignmentsSection({
                     required
                     value={maxScore}
                     onChange={(e) => setMaxScore(Number(e.target.value) || 20)}
-                    className="w-full px-2.5 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
+                    className="w-full h-8 px-2.5 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
                   />
                 </div>
               </div>
@@ -465,9 +465,9 @@ export function AdminAssignmentsSection({
                     {item.descriptionAm}
                   </p>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DFCFAF] text-[11px] text-[#5C4E3D] font-mono tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DFCFAF] text-[11px] text-[#5C4E3D] tabular-nums">
                     <span>
-                      {item.subjectLabel} · ቀን፡ {item.dueDate} · ከ{item.maxScore}
+                      {item.subjectLabel} · ቀን፡ {formatIsoToEthiopianAm(item.dueDate)} · ከ{item.maxScore}
                     </span>
                     <span>
                       መልስ፡ {subsForThis.length} · የታረመ፡ {gradedCount}

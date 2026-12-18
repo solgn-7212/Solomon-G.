@@ -19,6 +19,7 @@ import {
   OFFICIAL_CLASS_CURRICULA,
 } from '../data/educationCurriculum';
 import { AttendanceRecord, ClassLevelKey, OfficialDepartment } from '../types';
+import { gregorianToJdn, jdnToEthiopian } from '../utils/ethiopianCalendar';
 
 export interface AdminWeeklyAttendanceTrendsChartProps {
   attendanceRecords: AttendanceRecord[];
@@ -76,11 +77,9 @@ function formatUtcIso(dt: Date): string {
 }
 
 function formatShortDate(dt: Date): string {
-  return dt.toLocaleDateString('en-US', {
-    month: 'short',
-    day: '2-digit',
-    timeZone: 'UTC',
-  });
+  const jdn = gregorianToJdn(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  const eth = jdnToEthiopian(jdn);
+  return `${eth.monthName} ${eth.day}`;
 }
 
 function getMondayWeekBucket(isoDate: string): {

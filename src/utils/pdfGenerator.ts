@@ -24,6 +24,7 @@ import {
   StudentStudyMode,
   Teaching,
 } from '../types';
+import { formatIsoToEthiopianAm, getTodayEthiopianAm } from './ethiopianCalendar';
 
 const PAGE_WIDTH_PX = 1240;
 const PAGE_HEIGHT_PX = 1754;
@@ -605,7 +606,7 @@ export async function downloadCertificatePdf(cert: StudentCertificate): Promise<
   ctx.font = `700 20px ${ETHIOPIC_FONT_STACK}`;
   ctx.fillText(`የትምህርት ክፍል / አጽዳቂ፡ ${cert.issuedByName}`, 220, sigY + 16);
   ctx.textAlign = 'right';
-  ctx.fillText(`የተሰጠበት ቀን፡ ${cert.issuedDate}`, W - 220, sigY + 16);
+  ctx.fillText(`የተሰጠበት ቀን፡ ${formatIsoToEthiopianAm(cert.issuedDate)}`, W - 220, sigY + 16);
 
   // Center Gold Seal Circle
   ctx.textAlign = 'center';
@@ -697,7 +698,7 @@ export async function downloadContributionReceiptPdf(contrib: MemberContribution
   ctx.fillText(`የደረሰኝ ቁጥር፡ ${contrib.receiptNumber}`, MARGIN_X + 26, y + 24);
   ctx.textAlign = 'right';
   ctx.fillStyle = '#F3D078';
-  ctx.fillText(`ቀን፡ ${contrib.paidDate}`, PAGE_WIDTH_PX - MARGIN_X - 26, y + 24);
+  ctx.fillText(`ቀን፡ ${formatIsoToEthiopianAm(contrib.paidDate)}`, PAGE_WIDTH_PX - MARGIN_X - 26, y + 24);
   ctx.textAlign = 'left';
   y += 108;
 
@@ -1069,7 +1070,7 @@ export async function downloadRegistrationSlipPdf(student: StudentAccount): Prom
   ctx.font = `700 18px ${ETHIOPIC_FONT_STACK}`;
   ctx.fillText('የጽሕፈት ቤት / የሰው ኃይል ክፍል ማኅተም', MARGIN_X, sigY + 14);
   ctx.textAlign = 'right';
-  ctx.fillText(`የወጣበት ቀን፡ ${new Date().toISOString().slice(0, 10)}`, PAGE_WIDTH_PX - MARGIN_X, sigY + 14);
+  ctx.fillText(`የወጣበት ቀን፡ ${getTodayEthiopianAm()}`, PAGE_WIDTH_PX - MARGIN_X, sigY + 14);
   ctx.textAlign = 'left';
 
   stampFooter(ctx, 1, 1);
@@ -1389,7 +1390,7 @@ export async function downloadStudentReportCardPdf(input: ReportCardPdfInput): P
   ctx.font = `700 18px ${ETHIOPIC_FONT_STACK}`;
   ctx.fillText('የትምህርት ክፍል ኃላፊ ፊርማ', MARGIN_X, sigY + 14);
   ctx.textAlign = 'right';
-  ctx.fillText(`የወጣበት ቀን፡ ${new Date().toISOString().slice(0, 10)}`, PAGE_WIDTH_PX - MARGIN_X, sigY + 14);
+  ctx.fillText(`የወጣበት ቀን፡ ${getTodayEthiopianAm()}`, PAGE_WIDTH_PX - MARGIN_X, sigY + 14);
   ctx.textAlign = 'left';
 
   // Official Gold Seal
@@ -1658,7 +1659,7 @@ export async function downloadClassMarksheetPdf(input: ClassMarksheetPdfInput): 
     pCtx.fillText(
       `የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት · የትምህርትና ሥልጠና ክፍል${
         input.preparedBy ? ` · ያዘጋጀው፡ ${input.preparedBy}` : ''
-      } · ቀን፡ ${new Date().toISOString().slice(0, 10)}`,
+      } · ቀን፡ ${getTodayEthiopianAm()}`,
       PAD_X,
       fy + 18
     );

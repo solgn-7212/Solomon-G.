@@ -4,10 +4,13 @@ import {
   ArrowLeft,
   BookOpen,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
+  CreditCard,
   Download,
   Eye,
   EyeOff,
@@ -21,14 +24,17 @@ import {
 } from 'lucide-react';
 import { UI_COPY } from '../data/translations';
 import {
-  checkStudentPhoneExists,
-  loginStudentWithPhone,
+  checkRegistrationTransactionIdAvailable,
+  loginStudentWithCredentials,
   registerStudentAccount,
   resubmitRejectedStudentAccount,
   toStudentSession,
+  verifyRegistrationAccessCode,
 } from '../services/firestoreService';
 import {
   AgeGroup,
+  PaymentSubmissionChannel,
+  RegistrationPaymentConfig,
   StudentAccount,
   StudentGender,
   StudentRegistrationProfile,
@@ -38,11 +44,12 @@ import {
 import { downloadRegistrationSlipPdf } from '../utils/pdfGenerator';
 import {
   compressPortraitPhotoTo3x4,
+  evaluateStudentClassEligibility,
   formatFirestoreUserError,
   suggestClassLevelFromAge,
+  validateAndNormalizeUsername,
 } from '../utils/validation';
 import { BranaBookFrame, EthiopianCrossMark } from './ManuscriptOrnaments';
-import { PhoneOtpVerificationStep, VerifiedPhoneResult } from './PhoneOtpVerificationStep';
 import { PinResetRequestBox } from './PinResetRequestBox';
 
 const DRAFT_STORAGE_KEY = 'dtkm_student_reg_draft_v3';
@@ -102,12 +109,24 @@ function splitFullNameParts(raw: string): {
   return { firstName, fatherName, grandfatherName, fullName };
 }
 
+const REG_PAYMENT_CHANNELS: { id: PaymentSubmissionChannel; labelAm: string }[] = [
+  { id: 'cbe_bank', labelAm: 'የኢትዮጵያ ንግድ ባንክ (CBE)' },
+  { id: 'telebirr', labelAm: 'ቴሌብር (Telebirr)' },
+  { id: 'cbe_birr', labelAm: 'CBE Birr' },
+  { id: 'abyssinia_bank', labelAm: 'አቢሲኒያ ባንክ / ሌላ ባንክ' },
+  { id: 'other', labelAm: 'ሌላ የክፍያ መንገድ' },
+];
+
 interface StudentAuthGateProps {
   initialMode?: AuthMode;
-  onAuthenticated: (session: StudentSession) => void;
+  onAuthenticated: (
+    session: StudentSession,
+    options?: { rememberDevice?: boolean }
+  ) => void;
   onClose?: () => void;
   titleOverride?: string;
   embedded?: boolean;
+  registrationPaymentConfig?: RegistrationPaymentConfig | null;
   externalPendingAccount?: StudentAccount | null;
   onPendingAccountRegistered?: (account: StudentAccount) => void;
   onClearPendingAccount?: () => void;
@@ -119,6 +138,7 @@ export function StudentAuthGate({
   onClose,
   titleOverride,
   embedded = false,
+  registrationPaymentConfig = null,
   externalPendingAccount = null,
   onPendingAccountRegistered,
   onClearPendingAccount,
@@ -128,6 +148,26 @@ export function StudentAuthGate({
   const [showOptionalDetails, setShowOptionalDetails] = useState(false);
 
   // Fast Core Inputs
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [regMethod, setRegMethod] = useState<'payment_tx' | 'access_code'>('payment_tx');
+  const [txIdInput, setTxIdInput] = useState('');
+  const [regPaymentChannel, setRegPaymentChannel] = useState<PaymentSubmissionChannel>('cbe_bank');
+  const [verifyingTx, setVerifyingTx] = useState(false);
+  const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+  const [verifiedTxInfo, setVerifiedTxInfo] = useState<{
+    txId: string;
+    txKey: string;
+    channel: PaymentSubmissionChannel;
+    feeAmountEtb: number;
+  } | null>(null);
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [verifiedCodeInfo, setVerifiedCodeInfo] = useState<{
+    codeId: string;
+    label: string;
+    autoApprove: boolean;
+  } | null>(null);
+  const [usernameInput, setUsernameInput] = useState('');
   const [fullNameInput, setFullNameInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -180,6 +220,7 @@ export function StudentAuthGate({
   // Status & Flow State
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
   const [pendingAccount, setPendingAccount] = useState<StudentAccount | null>(null);
   const [rejectedAccount, setRejectedAccount] = useState<StudentAccount | null>(null);
   const [phoneAlreadyExistsNotice, setPhoneAlreadyExistsNotice] = useState<{
@@ -187,8 +228,8 @@ export function StudentAuthGate({
     canLogin: boolean;
   } | null>(null);
   const [resubmitMode, setResubmitMode] = useState(false);
-  const [verifiedPhoneResult, setVerifiedPhoneResult] = useState<VerifiedPhoneResult | null>(null);
   const [downloadingSlip, setDownloadingSlip] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(true);
 
   // Sync external persisted pending account (e.g., returning to the mobile app before approval)
   useEffect(() => {
@@ -386,6 +427,7 @@ export function StudentAuthGate({
       // Ignore
     }
     setShowOptionalDetails(false);
+    setUsernameInput('');
     setFullNameInput('');
     setPhoneInput('');
     setPasswordInput('');
@@ -512,8 +554,80 @@ export function StudentAuthGate({
       setPendingAccount(null);
       onClearPendingAccount?.();
     }
+    if (nextMode === 'register') {
+      setLoginSuccessBanner(null);
+    }
     if (nextMode !== 'register') {
-      setVerifiedPhoneResult(null);
+      setVerifiedCodeInfo(null);
+      setVerifiedTxInfo(null);
+    }
+  };
+
+  const handleCopyAccount = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedAccountKey(key);
+      window.setTimeout(() => setCopiedAccountKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleVerifyRegistrationTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingTx) return;
+    setErrorMsg(null);
+    setVerifyingTx(true);
+    try {
+      const result = await checkRegistrationTransactionIdAvailable(txIdInput);
+      if (!result.available) {
+        setErrorMsg(
+          result.reasonAm ||
+            'ይህ የTransaction ID ቁጥር አስቀድሞ ጥቅም ላይ ውሏል። እባክዎ ትክክለኛ የክፍያ Transaction ID ያስገቡ።'
+        );
+        return;
+      }
+      setVerifiedCodeInfo(null);
+      setVerifiedTxInfo({
+        txId: result.displayTxId,
+        txKey: result.txKey,
+        channel: regPaymentChannel,
+        feeAmountEtb: registrationPaymentConfig?.feeAmountEtb ?? 0,
+      });
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreUserError(
+          err,
+          'እባክዎ ትክክለኛ የTransaction ID ቁጥር (ቢያንስ 4 ፊደላት ወይም ቁጥሮች) ያስገቡ።'
+        )
+      );
+    } finally {
+      setVerifyingTx(false);
+    }
+  };
+
+  const handleVerifyStudentCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingCode) return;
+    setErrorMsg(null);
+    setVerifyingCode(true);
+    try {
+      const info = await verifyRegistrationAccessCode(accessCodeInput, 'student');
+      setVerifiedTxInfo(null);
+      setVerifiedCodeInfo({
+        codeId: info.codeId,
+        label: info.label,
+        autoApprove: info.autoApprove,
+      });
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreUserError(
+          err,
+          'ያስገቡት የተማሪ መመዝገቢያ ኮድ ትክክል አይደለም። ከአስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።'
+        )
+      );
+    } finally {
+      setVerifyingCode(false);
     }
   };
 
@@ -562,9 +676,22 @@ export function StudentAuthGate({
       return;
     }
 
-    if (!resubmitMode && !verifiedPhoneResult) {
-      setErrorMsg('እባክዎ መጀመሪያ የስልክ ቁጥርዎን በSMS OTP ኮድ ያረጋግጡ።');
+    if (!resubmitMode && !verifiedCodeInfo && !verifiedTxInfo) {
+      setErrorMsg('እባክዎ መጀመሪያ የክፍያ Transaction ID ወይም ከአስተዳዳሪ የተሰጠ ኮድ ያረጋግጡ።');
       return;
+    }
+
+    if (!resubmitMode && usernameInput.trim().length > 0) {
+      try {
+        validateAndNormalizeUsername(usernameInput);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'እባክዎ ትክክለኛ የተጠቃሚ ስም (Username) ያስገቡ።'
+        );
+        return;
+      }
     }
 
     const digitsOnly = phoneInput.replace(/[^\d]/g, '');
@@ -649,10 +776,29 @@ export function StudentAuthGate({
           profile: profilePayload,
         });
         setResubmitMode(false);
-        setPendingAccount(resubmitted);
-        onPendingAccountRegistered?.(resubmitted);
+        setLoginIdentifier(resubmitted.username || resubmitted.phone || phoneInput);
+        setPasswordInput('');
+        setMode('login');
+        setLoginSuccessBanner(
+          `የምዝገባ ማስተካከያዎ በተሳካ ሁኔታ ተልኳል! አሁን በተጠቃሚ ስምዎ (${
+            resubmitted.username || resubmitted.phone
+          }) እና በይለፍ ቃልዎ መግባት ይችላሉ።`
+        );
       } else {
+        const cleanUsername = usernameInput.trim();
         const created = await registerStudentAccount({
+          ...(verifiedCodeInfo
+            ? { accessCode: accessCodeInput }
+            : verifiedTxInfo
+            ? {
+                registrationPayment: {
+                  transactionId: verifiedTxInfo.txId,
+                  paymentChannel: verifiedTxInfo.channel,
+                  feeAmountEtb: verifiedTxInfo.feeAmountEtb,
+                },
+              }
+            : {}),
+          ...(cleanUsername ? { username: cleanUsername } : {}),
           phone: phoneInput,
           password: passwordInput,
           firstName: parsedNames.firstName,
@@ -674,6 +820,19 @@ export function StudentAuthGate({
         } catch {
           // Ignore
         }
+        setAccessCodeInput('');
+        setVerifiedCodeInfo(null);
+        setTxIdInput('');
+        setVerifiedTxInfo(null);
+        setUsernameInput('');
+        setPasswordInput('');
+
+        if (created.status === 'approved') {
+          // Option 2: Direct auto-login immediately after registration
+          onAuthenticated(toStudentSession(created), { rememberDevice });
+          return;
+        }
+
         setPendingAccount(created);
         onPendingAccountRegistered?.(created);
       }
@@ -696,14 +855,15 @@ export function StudentAuthGate({
     e.preventDefault();
     if (busy) return;
     setErrorMsg(null);
+    setLoginSuccessBanner(null);
     setPhoneAlreadyExistsNotice(null);
     setPendingAccount(null);
     setRejectedAccount(null);
     setBusy(true);
     try {
-      const account = await loginStudentWithPhone(phoneInput, passwordInput);
+      const account = await loginStudentWithCredentials(loginIdentifier, passwordInput);
       if (account.status === 'approved') {
-        onAuthenticated(toStudentSession(account));
+        onAuthenticated(toStudentSession(account), { rememberDevice });
         return;
       }
       if (account.status === 'rejected') {
@@ -728,8 +888,8 @@ export function StudentAuthGate({
       {/* Header */}
       <div className="px-5 sm:px-7 pt-5 pb-4 border-b border-[#DFCFAF] flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <span className="w-9 h-9 mt-0.5 rounded-full bg-[#FBF4E2] border border-[#C9973E] flex items-center justify-center shrink-0">
-            <EthiopianCrossMark className="w-5 h-5" />
+          <span className="w-10 h-10 mt-0.5 rounded-full bg-[#FBF4E2] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+            <EthiopianCrossMark className="w-full h-full border-0" />
           </span>
           <div className="min-w-0">
             <p className="text-xs font-bold text-[#8B1E1E]">
@@ -854,9 +1014,9 @@ export function StudentAuthGate({
                   {pendingAccount.baptismalName ? ` (${pendingAccount.baptismalName})` : ''}
                 </h3>
                 <p className="text-sm text-[#4A3E31] leading-relaxed">
-                  የምዝገባ ቅጽዎ ወደ አስተዳዳሪ ደርሷል። አስተዳዳሪው ሲያጸድቅልዎ ባስገቡት ስልክ ቁጥር (
-                  <strong className="font-mono tabular-nums">{pendingAccount.phone}</strong>) እና
-                  የይለፍ ቃል መግባት ይችላሉ።
+                  {pendingAccount.registrationTxId
+                    ? `የምዝገባ ቅጽዎ እና የክፍያ Transaction ID (${pendingAccount.registrationTxId}) ወደ አስተዳዳሪ ደርሷል። አስተዳዳሪው ብሩ መግባቱን እና ለመረጡት ክፍል ብቁ መሆንዎን አረጋግጦ ሲያጸድቅልዎ በስልክ ቁጥርዎ (${pendingAccount.phone}) እና በይለፍ ቃልዎ መግባት ይችላሉ።`
+                    : `የምዝገባ ቅጽዎ ወደ አስተዳዳሪ ደርሷል። አስተዳዳሪው ሲያጸድቅልዎ ባስገቡት ስልክ ቁጥር (${pendingAccount.phone}) እና የይለፍ ቃል መግባት ይችላሉ።`}
                 </p>
               </div>
             </div>
@@ -870,14 +1030,23 @@ export function StudentAuthGate({
                 <span className="text-[#6B5A45] block">የትምህርት ክፍል</span>
                 <strong>{t.register.ageOptions[pendingAccount.ageGroup] || pendingAccount.ageGroup}</strong>
               </p>
-              <p>
-                <span className="text-[#6B5A45] block">መርሐ ግብር</span>
-                <strong>
-                  {pendingAccount.studyMode === 'distance'
-                    ? 'የርቀት (Coming Soon)'
-                    : 'መደበኛ (ቅዳሜና እሑድ)'}
-                </strong>
-              </p>
+              {pendingAccount.registrationTxId ? (
+                <p>
+                  <span className="text-[#6B5A45] block">Transaction ID</span>
+                  <strong className="font-mono tabular-nums text-[#0B53A6]">
+                    {pendingAccount.registrationTxId}
+                  </strong>
+                </p>
+              ) : (
+                <p>
+                  <span className="text-[#6B5A45] block">መርሐ ግብር</span>
+                  <strong>
+                    {pendingAccount.studyMode === 'distance'
+                      ? 'የርቀት (Coming Soon)'
+                      : 'መደበኛ (ቅዳሜና እሑድ)'}
+                  </strong>
+                </p>
+              )}
               <p>
                 <span className="text-[#6B5A45] block">ሁኔታ</span>
                 <strong className="text-[#8B1E1E]">ማጽደቂያ በመጠበቅ ላይ</strong>
@@ -925,26 +1094,33 @@ export function StudentAuthGate({
           </div>
         ) : mode === 'login' ? (
           /* ==============================================================
-             MODE A: LOGIN (Phone + Password)
+             MODE A: LOGIN (Username or Phone + Password)
              ============================================================== */
           <form onSubmit={handleLoginSubmit} className="space-y-4">
+            {loginSuccessBanner && (
+              <div className="border border-emerald-300 bg-emerald-50 text-emerald-900 rounded-md px-3.5 py-2.5 text-xs sm:text-sm font-medium leading-relaxed flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>{loginSuccessBanner}</span>
+              </div>
+            )}
+
             <p className="text-xs sm:text-sm text-[#5C4E3D] leading-relaxed">
-              ባስመዘገቡት ስልክ ቁጥርና የይለፍ ቃል ይግቡ (ኢሜይል አያስፈልግም)።
+              ባስመዘገቡት ስልክ ቁጥር (ወይም የተጠቃሚ ስም) እና ባለ 4+ አኃዝ የይለፍ ቃል (PIN) ይግቡ።
             </p>
 
             <div>
               <label className="block text-xs font-bold text-[#3D3329] mb-1.5">
-                ስልክ ቁጥር *
+                ስልክ ቁጥር ወይም የተጠቃሚ ስም (Username) *
               </label>
               <div className="relative">
-                <Phone className="w-4 h-4 text-[#7D6C57] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <KeyRound className="w-4 h-4 text-[#7D6C57] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  type="tel"
+                  type="text"
                   required
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="ለምሳሌ፡ 0912345678"
-                  className="min-h-[44px] w-full pl-10 pr-4 py-2.5 text-sm font-mono tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                  value={loginIdentifier}
+                  onChange={(e) => setLoginIdentifier(e.target.value)}
+                  placeholder="ለምሳሌ፡ 0912345678 (ወይም solomon_12)"
+                  className="min-h-[44px] w-full pl-10 pr-4 py-2.5 text-sm font-mono bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
                 />
               </div>
             </div>
@@ -959,7 +1135,7 @@ export function StudentAuthGate({
                   required
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="የይለፍ ቃልዎን ያስገቡ"
+                  placeholder="4-አኃዝ PIN ወይም የይለፍ ቃል"
                   className="min-h-[44px] w-full px-3.5 py-2.5 pr-11 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
                 />
                 <button
@@ -972,6 +1148,18 @@ export function StudentAuthGate({
                 </button>
               </div>
             </div>
+
+            <label className="min-h-[44px] flex items-center gap-2.5 text-xs text-[#2C241E] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                className="w-4 h-4 shrink-0 accent-[#0B53A6]"
+              />
+              <span>
+                በዚህ ስልክ አስታውሰኝ (በሚቀጥለው ጊዜ በራሱ እንዲከፍት)
+              </span>
+            </label>
 
             {errorMsg && (
               <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md text-xs sm:text-sm p-3 leading-relaxed">
@@ -1000,62 +1188,264 @@ export function StudentAuthGate({
                 onClick={() => switchMode('register')}
                 className="text-[#0B53A6] font-bold hover:underline cursor-pointer text-left"
               >
-                አዲስ ተማሪ ነዎት? ይመዝገቡ →
+                አዲስ ተማሪ ነዎት? ክፍያ ፈጽመው ይመዝገቡ →
               </button>
             </div>
 
-            <PinResetRequestBox accountRole="student" defaultPhone={phoneInput} />
+            <PinResetRequestBox accountRole="student" defaultPhone={loginIdentifier} />
           </form>
-        ) : !resubmitMode && !verifiedPhoneResult ? (
+        ) : !resubmitMode && !verifiedCodeInfo && !verifiedTxInfo ? (
           /* ==============================================================
-             MODE B · STEP 1: REAL PHONE OTP VERIFICATION GATE
+             MODE B · STEP 1: ADMIN ACCOUNT NUMBER + TRANSACTION ID (OR ACCESS CODE)
              ============================================================== */
-          <div className="space-y-4">
-            <PhoneOtpVerificationStep
-              purpose="student_register"
-              initialPhone={phoneInput}
-              title="የተማሪ ስልክ ቁጥር ማረጋገጫ (OTP)"
-              subtitle="የሚመዘገቡበት ስልክ ቁጥር ትክክለኛ መሆኑን ለማረጋገጥ ባለ 6-አኃዝ ኮድ በSMS ይላክልዎታል። ኮዱን ካስገቡ በኋላ ወደ ሙሉው የምዝገባ ቅጽ ይገባሉ።"
-              onBeforeSendOtp={async (rawPhone) => {
-                const check = await checkStudentPhoneExists(rawPhone);
-                if (check.exists) {
-                  const statusMsg =
-                    check.status === 'approved'
-                      ? `${check.fullName ? `«${check.fullName}» ` : ''}ይህ ስልክ ቁጥር ቀድሞ ተመዝግቦ ጸድቋል። እባክዎ «ተማሪ ነኝ — ግባ» በሚለው ይግቡ።`
-                      : check.status === 'rejected'
-                      ? `${check.fullName ? `«${check.fullName}» ` : ''}ቀደም ሲል የተላከው ምዝገባ ማስተካከያ ያስፈልገዋል። በመግቢያ በኩል ይግቡ።`
-                      : `${check.fullName ? `«${check.fullName}» ` : ''}ምዝገባዎ ተልኮ ማጽደቂያ በመጠበቅ ላይ ነው።`;
-                  setPhoneAlreadyExistsNotice({ message: statusMsg, canLogin: true });
-                  throw new Error(statusMsg);
-                }
-                setPhoneAlreadyExistsNotice(null);
-              }}
-              onVerified={(res) => {
-                setVerifiedPhoneResult(res);
-                setPhoneInput(res.displayPhone || res.e164Phone);
-                setPhoneAlreadyExistsNotice(null);
-                setErrorMsg(null);
-              }}
-              onSwitchToLogin={() => switchMode('login')}
-            />
-            {phoneAlreadyExistsNotice && (
-              <div className="border border-amber-400/80 bg-[#FDF1D6] text-[#7A350B] rounded-md px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
-                <span>{phoneAlreadyExistsNotice.message}</span>
-                {phoneAlreadyExistsNotice.canLogin && (
-                  <button
-                    type="button"
-                    onClick={() => switchMode('login')}
-                    className="font-bold text-[#0B53A6] hover:underline cursor-pointer shrink-0"
-                  >
-                    ወደ መግቢያ ሂድ →
-                  </button>
+          regMethod === 'payment_tx' ? (
+            <form onSubmit={handleVerifyRegistrationTx} className="space-y-4">
+              <div className="bg-[#FBF4E2] border-2 border-[#C9973E]/70 rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#8B1E1E] inline-flex items-center gap-1.5">
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span>❖ ደረጃ 1 ከ 2 — በአስተዳዳሪ አካውንት ከፍለው Transaction ID ያስገቡ ❖</span>
+                  </p>
+                  {registrationPaymentConfig?.isEnabled &&
+                    registrationPaymentConfig.feeAmountEtb > 0 && (
+                      <span className="text-xs font-bold bg-[#FFFDF7] border border-[#C9973E] text-[#8B1E1E] px-2.5 py-0.5 rounded tabular-nums">
+                        የምዝገባ ክፍያ፡ {registrationPaymentConfig.feeAmountEtb.toLocaleString()} ብር
+                      </span>
+                    )}
+                </div>
+
+                {registrationPaymentConfig && registrationPaymentConfig.isEnabled ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-[#3D3329] leading-relaxed">
+                      መጀመሪያ ከታች ወደቀረበው የሰንበት ትምህርት ቤቱ አካውንት ቁጥር ክፍያዎን ይፈጽሙ፤ ከዚያም የተላከልዎትን <strong>Transaction ID</strong> ከታች ሲያስገቡ ወዲያውኑ የምዝገባ ቅጹ ይከፈትልዎታል።
+                    </p>
+
+                    <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="text-[11px] font-bold text-[#6B5A45]">
+                          {registrationPaymentConfig.bankOrChannelName}
+                        </p>
+                        <p className="text-base sm:text-lg font-mono font-bold text-[#0B53A6] tracking-wide select-all tabular-nums">
+                          {registrationPaymentConfig.accountNumber}
+                        </p>
+                        <p className="text-xs text-[#3D3329]">
+                          የአካውንት ስም፡ <strong>{registrationPaymentConfig.accountHolderName}</strong>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyAccount('primary', registrationPaymentConfig.accountNumber)
+                        }
+                        className="px-3 py-1.5 text-xs font-bold border border-[#C9973E] bg-[#FBF4E2] hover:bg-[#F3E7C9] text-[#0B53A6] rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        {copiedAccountKey === 'primary' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-700" />
+                            <span className="text-emerald-800">ተቀድቷል</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>ቁጥሩን ቅዳ</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {registrationPaymentConfig.secondaryChannelName &&
+                      registrationPaymentConfig.secondaryAccountNumber && (
+                        <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="text-[11px] font-bold text-[#6B5A45]">
+                              {registrationPaymentConfig.secondaryChannelName}
+                            </p>
+                            <p className="text-sm sm:text-base font-mono font-bold text-[#0B53A6] tracking-wide select-all tabular-nums">
+                              {registrationPaymentConfig.secondaryAccountNumber}
+                            </p>
+                            <p className="text-xs text-[#3D3329]">
+                              የአካውንት ስም፡ <strong>{registrationPaymentConfig.accountHolderName}</strong>
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyAccount(
+                                'secondary',
+                                registrationPaymentConfig.secondaryAccountNumber || ''
+                              )
+                            }
+                            className="px-3 py-1.5 text-xs font-bold border border-[#C9973E] bg-[#FBF4E2] hover:bg-[#F3E7C9] text-[#0B53A6] rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            {copiedAccountKey === 'secondary' ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                <span className="text-emerald-800">ተቀድቷል</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>ቁጥሩን ቅዳ</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                    {registrationPaymentConfig.note && (
+                      <p className="text-xs text-[#5C4E3D] bg-[#FFFDF7]/70 border border-[#DFCFAF] rounded px-3 py-2 leading-relaxed">
+                        <strong>ማሳሰቢያ፡</strong> {registrationPaymentConfig.note}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#7A350B] bg-[#FDF1D6] border border-amber-300 rounded-md px-3 py-2.5 leading-relaxed">
+                    አስተዳዳሪው የምዝገባ ክፍያ አካውንት ቁጥር ገና አላስቀመጠም (ወይም ለጊዜው ዘግቶታል)። አስቀድመው ከከፈሉ Transaction ID ማስገባት ይችላሉ፣ ወይም ከታች ባለው «በአስተዳዳሪ ኮድ» አማራጭ ይመዝገቡ።
+                  </p>
                 )}
               </div>
-            )}
-          </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label className="block text-xs font-bold text-[#3D3329] mb-1.5">
+                    የከፈሉበት መንገድ *
+                  </label>
+                  <select
+                    value={regPaymentChannel}
+                    onChange={(e) =>
+                      setRegPaymentChannel(e.target.value as PaymentSubmissionChannel)
+                    }
+                    className="min-h-[44px] w-full px-3 py-2.5 text-xs sm:text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                  >
+                    {REG_PAYMENT_CHANNELS.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.labelAm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-7">
+                  <label className="block text-xs font-bold text-[#3D3329] mb-1.5">
+                    የክፍያ Transaction ID *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={txIdInput}
+                    onChange={(e) => setTxIdInput(e.target.value.toUpperCase())}
+                    placeholder="ለምሳሌ፡ FT26123ABC99"
+                    className="min-h-[44px] w-full px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {errorMsg && (
+                <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md text-xs sm:text-sm p-3 leading-relaxed">
+                  {errorMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={verifyingTx}
+                className="min-h-[46px] w-full py-3 text-sm font-bold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {verifyingTx
+                    ? 'Transaction ID በማረጋገጥ ላይ...'
+                    : 'Transaction ID አረጋግጥና ወደ መመዝገቢያ ቅጽ እለፍ →'}
+                </span>
+              </button>
+
+              <div className="pt-2 border-t border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4E3D]">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="text-[#0B53A6] font-bold hover:underline cursor-pointer"
+                >
+                  ቀድሞ ተመዝግበዋል? ወደ መግቢያ ሂድ →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegMethod('access_code');
+                    setErrorMsg(null);
+                  }}
+                  className="text-[#8B1E1E] font-bold hover:underline cursor-pointer"
+                >
+                  ነፃ የአስተዳዳሪ ኮድ አለዎት? በኮድ ይመዝገቡ →
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyStudentCode} className="space-y-4">
+              <div className="bg-[#FBF4E2] border border-[#DFCFAF] rounded-lg p-3.5 space-y-1.5">
+                <p className="text-xs font-bold text-[#8B1E1E]">
+                  ❖ ደረጃ 1 ከ 2 — ከአስተዳዳሪ የተሰጠ የተማሪ መግቢያ ኮድ ❖
+                </p>
+                <p className="text-xs text-[#4A3E31] leading-relaxed">
+                  ከዋና አስተዳዳሪ የተሰጠዎትን የተማሪ መመዝገቢያ ኮድ ያስገቡ። ትክክለኛ ኮድ ካስገቡ በኋላ ወደ ሙሉው የምዝገባ ቅጽ ያልፋሉ።
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#3D3329] mb-1.5">
+                  ከአስተዳዳሪ የተሰጠ የተማሪ መመዝገቢያ ኮድ *
+                </label>
+                <div className="relative">
+                  <ShieldCheck className="w-4 h-4 text-[#7D6C57] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    value={accessCodeInput}
+                    onChange={(e) => setAccessCodeInput(e.target.value.toUpperCase())}
+                    placeholder="ለምሳሌ፡ STU-2026-ABCD"
+                    className="min-h-[44px] w-full pl-10 pr-4 py-2.5 text-sm font-mono uppercase tracking-wider bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {errorMsg && (
+                <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md text-xs sm:text-sm p-3 leading-relaxed">
+                  {errorMsg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={verifyingCode}
+                className="min-h-[46px] w-full py-3 text-sm font-bold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{verifyingCode ? 'ኮዱን በማረጋገጥ ላይ...' : 'ኮዱን አረጋግጥና ወደ ምዝገባ ቀጥል →'}</span>
+              </button>
+
+              <div className="pt-2 border-t border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4E3D]">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="text-[#0B53A6] font-bold hover:underline cursor-pointer"
+                >
+                  ቀድሞ ተመዝግበዋል? ወደ መግቢያ ሂድ →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegMethod('payment_tx');
+                    setErrorMsg(null);
+                  }}
+                  className="text-[#8B1E1E] font-bold hover:underline cursor-pointer"
+                >
+                  ← በክፍያ (Transaction ID) ለመመዝገብ ተመለስ
+                </button>
+              </div>
+            </form>
+          )
         ) : (
           /* ==============================================================
-             MODE B · STEP 2: STUDENT REGISTRATION FORM (AFTER OTP VERIFICATION)
+             MODE B · STEP 2: STUDENT REGISTRATION FORM (AFTER TX ID OR ACCESS CODE)
              ============================================================== */
           <form onSubmit={handleFastRegisterSubmit} noValidate className="space-y-4">
             {/* Top Context Line */}
@@ -1081,22 +1471,29 @@ export function StudentAuthGate({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 text-xs">
                   <span className="font-bold text-emerald-800 inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    <span>ደረጃ 2 ከ 2 — ስልክ ቁጥር ({verifiedPhoneResult?.e164Phone || phoneInput}) በOTP ተረጋግጧል</span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      {verifiedTxInfo
+                        ? `ደረጃ 2 ከ 2 — Transaction ID (${verifiedTxInfo.txId}) ተረጋግጧል · ከተመዘገቡ በኋላ አስተዳዳሪው ክፍያውንና የክፍል ብቃትዎን አረጋግጦ ያጸድቅልዎታል`
+                        : `ደረጃ 2 ከ 2 — የአስተዳዳሪ ኮድ (${verifiedCodeInfo?.label || 'ተማሪ'}) ተረጋግጧል${verifiedCodeInfo?.autoApprove ? ' · ወዲያውኑ ይጸድቃል' : ''}`}
+                    </span>
                   </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setVerifiedPhoneResult(null);
+                      setVerifiedCodeInfo(null);
+                      setVerifiedTxInfo(null);
                       setErrorMsg(null);
                     }}
-                    className="text-[#0B53A6] font-bold hover:underline cursor-pointer"
+                    className="text-[#0B53A6] font-bold hover:underline cursor-pointer shrink-0"
                   >
-                    ስልክ ቀይር
+                    {verifiedTxInfo ? 'Transaction ID ቀይር' : 'ኮድ ቀይር'}
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4E3D]">
-                  <span>የምዝገባ ቅጹን ይሙሉ (ኢሜይል አያስፈልግም)።</span>
+                  <span>
+                    የ1 ደቂቃ ፈጣን ምዝገባ — ከተመዘገቡ በኋላ{verifiedCodeInfo?.autoApprove ? ' በቀጥታ ወደ መተግበሪያው ይገባሉ።' : ' በስልክ ቁጥርዎ እና በPIN ይገባሉ።'}
+                  </span>
                   {hasAnyDraftInput && (
                     <button
                       type="button"
@@ -1111,7 +1508,7 @@ export function StudentAuthGate({
               </div>
             )}
 
-            {/* 1. Full Name (Single input) */}
+            {/* 1. Full Name */}
             <div>
               <label className="block text-xs font-bold text-[#3D3329] mb-1">
                 ሙሉ ስም (ከነአባት ስም) *
@@ -1123,31 +1520,33 @@ export function StudentAuthGate({
                 value={fullNameInput}
                 onChange={(e) => setFullNameInput(e.target.value)}
                 placeholder="ለምሳሌ፡ ሰለሞን ጌታሁን ወርቁ"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                className="min-h-[44px] w-full px-3.5 py-2.5 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
               />
             </div>
 
-            {/* 2. Verified Phone (locked) + Single PIN */}
+            {/* 2. Phone Number + 4-digit PIN */}
             {!resubmitMode && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#3D3329] mb-1">
-                    የተረጋገጠ ስልክ ቁጥር ✓
+                    ስልክ ቁጥር *
                   </label>
                   <div className="relative">
-                    <Phone className="w-4 h-4 text-emerald-700 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Phone className="w-4 h-4 text-[#7D6C57] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="tel"
-                      readOnly
-                      value={verifiedPhoneResult?.e164Phone || phoneInput}
-                      className="min-h-[44px] w-full pl-9 pr-3 py-2.5 text-sm font-mono tabular-nums bg-emerald-50/60 border border-emerald-300 text-[#1F1915] rounded-md cursor-not-allowed"
+                      required
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="ለምሳሌ፡ 0912345678"
+                      className="min-h-[44px] w-full pl-9 pr-3 py-2.5 text-sm font-mono tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-[#3D3329] mb-1">
-                    የመግቢያ የይለፍ ቃል (ቢያንስ 4) *
+                    የ4-አኃዝ መግቢያ ቁጥር / PIN (ቢያንስ 4) *
                   </label>
                   <div className="relative">
                     <input
@@ -1157,12 +1556,12 @@ export function StudentAuthGate({
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
                       placeholder="ለምሳሌ፡ 1234"
-                      className="w-full px-3.5 py-2.5 pr-9 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                      className="min-h-[44px] w-full px-3.5 py-2.5 pr-11 text-sm font-mono tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7D6C57] hover:text-[#1F1915] cursor-pointer"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-[#7D6C57] hover:text-[#1F1915] cursor-pointer"
                       aria-label={showPassword ? 'ደብቅ' : 'አሳይ'}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1187,9 +1586,9 @@ export function StudentAuthGate({
               </div>
             )}
 
-            {/* 3. Gender (1-tap) + Age + Optional Baptismal Name */}
+            {/* 3. Gender (1-tap) + Age */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-4">
+              <div className="sm:col-span-7">
                 <label className="block text-xs font-bold text-[#3D3329] mb-1">
                   ጾታ *
                 </label>
@@ -1204,7 +1603,7 @@ export function StudentAuthGate({
                       key={opt.id}
                       type="button"
                       onClick={() => setGender(opt.id)}
-                      className={`py-2.5 px-2 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                      className={`min-h-[44px] py-2.5 px-2 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
                         gender === opt.id
                           ? 'bg-[#0B53A6] text-white border-[#0B53A6]'
                           : 'bg-[#FFFDF7] text-[#3D3329] border-[#D4C29E] hover:bg-[#FBF4E2]'
@@ -1216,7 +1615,7 @@ export function StudentAuthGate({
                 </div>
               </div>
 
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-5">
                 <label className="block text-xs font-bold text-[#3D3329] mb-1">
                   ዕድሜ *
                 </label>
@@ -1227,22 +1626,8 @@ export function StudentAuthGate({
                   max={120}
                   value={age}
                   onChange={(e) => applyAgeValue(e.target.value)}
-                  placeholder="25"
-                  className="w-full px-3 py-2.5 text-sm tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
-                />
-              </div>
-
-              <div className="sm:col-span-5">
-                <label className="block text-xs font-bold text-[#3D3329] mb-1">
-                  የክርስትና ስም (አማራጭ)
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={baptismalName}
-                  onChange={(e) => setBaptismalName(e.target.value)}
-                  placeholder="ለምሳሌ፡ ወልደ ሚካኤል"
-                  className="w-full px-3 py-2.5 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                  placeholder="ለምሳሌ፡ 18"
+                  className="min-h-[44px] w-full px-3 py-2.5 text-sm tabular-nums bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
                 />
               </div>
             </div>
@@ -1268,7 +1653,7 @@ export function StudentAuthGate({
                         setAgeGroupManual(true);
                         setAgeGroup(cls.id);
                       }}
-                      className={`px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer ${
                         selected
                           ? 'bg-[#FBF4E2] border-[#0B53A6] text-[#0B53A6] ring-1 ring-[#0B53A6]'
                           : 'bg-[#FFFDF7] border-[#D4C29E] text-[#3D3329] hover:bg-[#FBF4E2]/60'
@@ -1284,97 +1669,151 @@ export function StudentAuthGate({
                   );
                 })}
               </div>
+              {(() => {
+                const parsed = Math.trunc(Number(age));
+                if (!Number.isFinite(parsed) || parsed < 4) return null;
+                const elig = evaluateStudentClassEligibility(parsed, ageGroup);
+                if (elig.isEligible) {
+                  return (
+                    <p className="mt-1.5 text-[11px] font-medium text-emerald-800">
+                      ✓ {elig.messageAm}
+                    </p>
+                  );
+                }
+                return (
+                  <p className="mt-1.5 text-[11px] font-medium text-[#7A350B] bg-[#FDF1D6] border border-amber-300 rounded px-2.5 py-1.5">
+                    ⚠ {elig.messageAm}
+                  </p>
+                );
+              })()}
             </div>
 
-            {/* 4b. Study Program (Regular active; Distance & Online Coming Soon) */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-bold text-[#3D3329]">
-                  የትምህርት መርሐ ግብር *
-                </label>
-                <span className="text-[11px] text-[#6B5A45]">
-                  መደበኛ ትምህርት (የርቀት እና የኦንላይን በቅርቡ)
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setStudyMode('regular')}
-                  className={`px-3 py-2 rounded-md border text-left transition-colors cursor-pointer ${
-                    studyMode === 'regular'
-                      ? 'bg-[#FBF4E2] border-[#0B53A6] text-[#0B53A6] ring-1 ring-[#0B53A6]'
-                      : 'bg-[#FFFDF7] border-[#D4C29E] text-[#3D3329] hover:bg-[#FBF4E2]/60'
-                  }`}
-                >
-                  <span className="block text-xs font-bold leading-tight">
-                    መደበኛ ትምህርት
-                  </span>
-                  <span className="block text-[10px] text-[#6B5A45] mt-0.5">
-                    ዘወትር ቅዳሜ እና እሑድ
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="px-3 py-2 rounded-md border border-dashed border-[#D4C29E] bg-[#F5EFE0]/70 text-left opacity-75 cursor-not-allowed"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold text-[#5C4E3D] leading-tight">
-                      የርቀት ትምህርት
-                    </span>
-                    <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
-                      Coming Soon
-                    </span>
-                  </div>
-                  <span className="block text-[10px] text-[#7D6C57] mt-0.5">
-                    በቅርቡ ይጀመራል
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="px-3 py-2 rounded-md border border-dashed border-[#D4C29E] bg-[#F5EFE0]/70 text-left opacity-75 cursor-not-allowed"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold text-[#5C4E3D] leading-tight">
-                      የኦንላይን ትምህርት
-                    </span>
-                    <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
-                      Coming Soon
-                    </span>
-                  </div>
-                  <span className="block text-[10px] text-[#7D6C57] mt-0.5">
-                    በቅርቡ ይጀመራል
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* 5. Quiet Toggle for Optional Photo & Extra Dossier */}
+            {/* 5. Quiet Toggle for Optional Username, Baptismal Name, Photo & Extra Dossier */}
             <div className="pt-2 border-t border-[#DFCFAF]">
               <button
                 type="button"
                 onClick={() => setShowOptionalDetails((v) => !v)}
-                className="text-xs font-bold text-[#0B53A6] hover:text-[#09458B] inline-flex items-center gap-1.5 cursor-pointer py-1"
+                className="min-h-[44px] text-xs font-bold text-[#0B53A6] hover:text-[#09458B] inline-flex items-center gap-1.5 cursor-pointer py-1 text-left"
               >
                 {showOptionalDetails ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>
                   {showOptionalDetails
-                    ? 'ተጨማሪ መረጃን ደብቅ'
-                    : '+ 3×4 ፎቶ ወይም ተጨማሪ መረጃ ያክሉ (አማራጭ — በኋላም መሙላት ይቻላል)'}
+                    ? 'አማራጭ መረጃዎችን ደብቅ'
+                    : '+ አማራጭ መረጃ (Username፣ የክርስትና ስም፣ 3×4 ፎቶ — በኋላ በ«መገለጫዬ» መሙላት ይቻላል)'}
                 </span>
               </button>
 
               {showOptionalDetails && (
                 <div className="mt-3 pt-3 border-t border-[#DFCFAF] space-y-4">
+                  {/* Optional Username & Baptismal Name */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {!resubmitMode && (
+                      <div>
+                        <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                          የተጠቃሚ ስም / Username (አማራጭ)
+                        </label>
+                        <input
+                          type="text"
+                          minLength={3}
+                          maxLength={32}
+                          value={usernameInput}
+                          onChange={(e) => setUsernameInput(e.target.value.replace(/\s+/g, ''))}
+                          placeholder="ባዶ መተው ይቻላል — ለምሳሌ፡ solomon_12"
+                          className="min-h-[44px] w-full px-3.5 py-2 text-sm font-mono bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                        />
+                        <span className="block text-[10px] text-[#6B5A45] mt-0.5">
+                          ከፈለጉ ብቻ (ከ3 እስከ 32 የእንግሊዝኛ ፊደላት/ቁጥሮች፣ _ ወይም -)
+                        </span>
+                      </div>
+                    )}
+
+                    <div className={resubmitMode ? 'sm:col-span-2' : ''}>
+                      <label className="block text-xs font-bold text-[#3D3329] mb-1">
+                        የክርስትና ስም (አማራጭ)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={baptismalName}
+                        onChange={(e) => setBaptismalName(e.target.value)}
+                        placeholder="ለምሳሌ፡ ወልደ ሚካኤል"
+                        className="min-h-[44px] w-full px-3.5 py-2 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md focus:border-[#0B53A6] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Study Program */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-bold text-[#3D3329]">
+                        የትምህርት መርሐ ግብር
+                      </label>
+                      <span className="text-[11px] text-[#6B5A45]">
+                        መደበኛ ትምህርት (የርቀት እና የኦንላይን በቅርቡ)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setStudyMode('regular')}
+                        className={`px-3 py-2 rounded-md border text-left transition-colors cursor-pointer ${
+                          studyMode === 'regular'
+                            ? 'bg-[#FBF4E2] border-[#0B53A6] text-[#0B53A6] ring-1 ring-[#0B53A6]'
+                            : 'bg-[#FFFDF7] border-[#D4C29E] text-[#3D3329] hover:bg-[#FBF4E2]/60'
+                        }`}
+                      >
+                        <span className="block text-xs font-bold leading-tight">
+                          መደበኛ ትምህርት
+                        </span>
+                        <span className="block text-[10px] text-[#6B5A45] mt-0.5">
+                          ዘወትር ቅዳሜ እና እሑድ
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="px-3 py-2 rounded-md border border-dashed border-[#D4C29E] bg-[#F5EFE0]/70 text-left opacity-75 cursor-not-allowed"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-[#5C4E3D] leading-tight">
+                            የርቀት ትምህርት
+                          </span>
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                            Coming Soon
+                          </span>
+                        </div>
+                        <span className="block text-[10px] text-[#7D6C57] mt-0.5">
+                          በቅርቡ ይጀመራል
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="px-3 py-2 rounded-md border border-dashed border-[#D4C29E] bg-[#F5EFE0]/70 text-left opacity-75 cursor-not-allowed"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-[#5C4E3D] leading-tight">
+                            የኦንላይን ትምህርት
+                          </span>
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                            Coming Soon
+                          </span>
+                        </div>
+                        <span className="block text-[10px] text-[#7D6C57] mt-0.5">
+                          በቅርቡ ይጀመራል
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Photo & Birth Date */}
                   <div className="flex flex-col sm:flex-row gap-4 items-start">
                     <div className="shrink-0 flex flex-col items-center gap-1.5 mx-auto sm:mx-0">
@@ -1585,18 +2024,34 @@ export function StudentAuthGate({
               )}
             </div>
 
-            {/* 6. One-Click Oath Checkbox */}
-            <label className="flex items-start gap-2.5 pt-2 border-t border-[#DFCFAF] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={oathAccepted}
-                onChange={(e) => setOathAccepted(e.target.checked)}
-                className="mt-0.5 w-4 h-4 shrink-0 accent-[#0B53A6]"
-              />
-              <span className="text-xs text-[#2C241E] leading-relaxed">
-                የሰንበት ትምህርት ቤቱን ሕግና ደንብ አክብሬ ለመኖር እና የሰጠሁት መረጃ ትክክለኛ መሆኑን አረጋግጣለሁ። *
-              </span>
-            </label>
+            {/* 6. One-Click Oath Checkbox + Remember Device */}
+            <div className="space-y-1.5 pt-2 border-t border-[#DFCFAF]">
+              <label className="min-h-[44px] flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={oathAccepted}
+                  onChange={(e) => setOathAccepted(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 shrink-0 accent-[#0B53A6]"
+                />
+                <span className="text-xs text-[#2C241E] leading-relaxed">
+                  የሰንበት ትምህርት ቤቱን ሕግና ደንብ አክብሬ ለመኖር እና የሰጠሁት መረጃ ትክክለኛ መሆኑን አረጋግጣለሁ። *
+                </span>
+              </label>
+
+              {!resubmitMode && (
+                <label className="min-h-[44px] flex items-center gap-2.5 text-xs text-[#2C241E] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberDevice}
+                    onChange={(e) => setRememberDevice(e.target.checked)}
+                    className="w-4 h-4 shrink-0 accent-[#0B53A6]"
+                  />
+                  <span>
+                    በዚህ ስልክ አስታውሰኝ (በሚቀጥለው ጊዜ ያለ መግቢያ በራሱ እንዲከፍት)
+                  </span>
+                </label>
+              )}
+            </div>
 
             {/* Inline Error Right Above Submit */}
             {errorMsg && (
@@ -1609,7 +2064,7 @@ export function StudentAuthGate({
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-3 text-sm font-bold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[48px] w-full py-3 text-sm font-bold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <ShieldCheck className="w-4 h-4" />
               <span>
@@ -1617,6 +2072,8 @@ export function StudentAuthGate({
                   ? 'በመመዝገብ ላይ...'
                   : resubmitMode
                   ? 'አስተካክሎ በድጋሚ ላክ'
+                  : verifiedCodeInfo?.autoApprove
+                  ? 'ምዝገባውን አጠናቅቅና በቀጥታ ግባ →'
                   : 'ምዝገባውን ላክ'}
               </span>
             </button>

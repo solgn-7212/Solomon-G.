@@ -61,33 +61,19 @@ export function ManuscriptFiligreeDivider({
   );
 }
 
+export const KIDUS_MIKAEL_LOGO_SRC = '/assets/aistudio/image_beb05ef2.png';
+
 /**
- * Woven Ethiopian Meskel Cross ornament matching manuscript rubric marks.
+ * Official Kidus Mikael emblem crest used across header, portals, and printed credentials.
  */
-export function EthiopianCrossMark({ className = 'w-5 h-5' }: { className?: string }) {
+export function EthiopianCrossMark({ className = 'w-6 h-6' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      className={className}
-      fill="none"
-      aria-hidden="true"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M12 2L14.5 6.5H17.5V9.5L22 12L17.5 14.5V17.5H14.5L12 22L9.5 17.5H6.5V14.5L2 12L6.5 9.5V6.5H9.5L12 2Z"
-        stroke="#6B441B"
-        strokeWidth="1.4"
-        fill="#C9973E"
-        fillOpacity="0.28"
-      />
-      <path
-        d="M12 6V18M6 12H18"
-        stroke="#8B1E1E"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <circle cx="12" cy="12" r="1.8" fill="#183D6E" />
-    </svg>
+    <img
+      src={KIDUS_MIKAEL_LOGO_SRC}
+      alt="የቅዱስ ሚካኤል አርማ"
+      referrerPolicy="no-referrer"
+      className={`rounded-full object-cover object-top border border-[#C9973E] bg-[#FBF4E2] select-none ${className}`}
+    />
   );
 }
 

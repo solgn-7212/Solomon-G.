@@ -22,6 +22,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
+import { formatDateTimeToEthiopianAm } from '../utils/ethiopianCalendar';
+import { EthiopianDateTimeInput } from './EthiopianDateInput';
 import {
   ACADEMIC_YEARS,
   AnnualSubjectDef,
@@ -107,11 +109,7 @@ function createBlankQuestion(index: number): ExamQuestion {
 function toLocalDatetimeInputValue(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
 
 function fromLocalDatetimeInputValue(val: string): string {
@@ -124,19 +122,7 @@ function fromLocalDatetimeInputValue(val: string): string {
 
 function formatScheduledDateTime(iso?: string): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
-  } catch {
-    return d.toLocaleString();
-  }
+  return formatDateTimeToEthiopianAm(iso, { includeTime: true, includeWeekday: true, emptyLabel: '' });
 }
 
 export function EducationExamManager({
@@ -1501,14 +1487,12 @@ export function EducationExamManager({
                 {exScheduleMode === 'scheduled' && (
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-1">
                     <label className="text-xs font-semibold text-[#4A3E31] shrink-0">
-                      የሚጀምርበት ቀንና ሰዓት *
+                      የሚጀምርበት ቀንና ሰዓት (በኢ.ዘ.) *
                     </label>
-                    <input
-                      type="datetime-local"
-                      required
+                    <EthiopianDateTimeInput
                       value={exScheduledStartAt}
-                      onChange={(e) => setExScheduledStartAt(e.target.value)}
-                      className="px-3 py-1.5 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono text-[#1F1915]"
+                      onChange={setExScheduledStartAt}
+                      allowClear={false}
                     />
                   </div>
                 )}

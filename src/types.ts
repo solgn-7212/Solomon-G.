@@ -388,6 +388,9 @@ export interface StudentAccount {
   id: string;
   phoneKey: string;
   phone: string;
+  username?: string;
+  usernameLower?: string;
+  accessCodeId?: string;
   passwordSalt: string;
   passwordHash: string;
   firstName?: string;
@@ -402,6 +405,10 @@ export interface StudentAccount {
   department: OfficialDepartment | 'general';
   notes: string;
   profile?: StudentRegistrationProfile;
+  registrationTxId?: string;
+  registrationTxKey?: string;
+  registrationPaymentChannel?: PaymentSubmissionChannel;
+  registrationFeeEtb?: number;
   status: StudentAccountStatus;
   rejectionReason?: string;
   firstLoginAtMs?: number;
@@ -417,6 +424,7 @@ export interface StudentSession {
   uid: string;
   phoneKey: string;
   phone: string;
+  username?: string;
   firstName?: string;
   fatherName?: string;
   grandfatherName?: string;
@@ -751,6 +759,9 @@ export interface TeacherAccount {
   id: string; // 'tea_' + phoneKey
   phoneKey: string;
   phone: string;
+  username?: string;
+  usernameLower?: string;
+  accessCodeId?: string;
   passwordSalt: string;
   passwordHash: string;
   firstName: string;
@@ -779,6 +790,7 @@ export interface TeacherSession {
   uid: string;
   phoneKey: string;
   phone: string;
+  username?: string;
   firstName: string;
   fatherName: string;
   grandfatherName: string;
@@ -1158,6 +1170,9 @@ export interface ParentAccount {
   id: string; // 'par_' + phoneKey
   phoneKey: string;
   phone: string;
+  username?: string;
+  usernameLower?: string;
+  accessCodeId?: string;
   passwordSalt: string;
   passwordHash: string;
   fullName: string;
@@ -1175,6 +1190,7 @@ export interface ParentSession {
   uid: string;
   phoneKey: string;
   phone: string;
+  username?: string;
   fullName: string;
   relationship: ParentRelationship;
   email?: string;
@@ -1221,6 +1237,31 @@ export interface MonthlyDuesConfig {
   updatedAt?: Timestamp | string;
 }
 
+export interface RegistrationPaymentConfig {
+  id: string;
+  bankOrChannelName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  secondaryChannelName?: string;
+  secondaryAccountNumber?: string;
+  feeAmountEtb: number;
+  note?: string;
+  isEnabled: boolean;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface RegistrationTxLock {
+  id: string;
+  txKey: string;
+  accountId: string;
+  status: PaymentTransactionLockStatus;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
 export interface ParentChildFullData {
   studentAccount: StudentAccount;
   attendance: AttendanceRecord[];
@@ -1235,4 +1276,65 @@ export interface ParentChildFullData {
   studentAlerts: StudentAlert[];
   studentNotifications: StudentNotification[];
   parentComments: ParentComment[];
+}
+
+export type AccessCodeRole = 'department' | 'teacher' | 'student' | 'parent';
+export type AccessCodeStatus = 'active' | 'revoked' | 'exhausted';
+
+export interface RegistrationAccessCode {
+  id: string; // 'ac_' + 32-hex SHA-256 prefix of normalized code
+  role: AccessCodeRole;
+  department: OfficialDepartment | '';
+  codeDisplay: string;
+  codeHash: string;
+  label: string;
+  maxUses: number;
+  usedCount: number;
+  autoApprove: boolean;
+  status: AccessCodeStatus;
+  createdByUid: string;
+  lastUsedByUid: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export type DepartmentAccountStatus = 'approved' | 'suspended';
+
+export interface DepartmentAccount {
+  id: string; // 'dep_' + dept + '__' + usernameSlug
+  department: OfficialDepartment;
+  username: string;
+  usernameLower: string;
+  fullName: string;
+  roleTitle: string;
+  phone: string;
+  virtualEmail: string;
+  passwordSalt: string;
+  passwordHash: string;
+  accessCodeId: string;
+  status: DepartmentAccountStatus;
+  lastLoginAtMs?: number;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface DepartmentSession {
+  uid: string;
+  department: OfficialDepartment;
+  username: string;
+  fullName: string;
+  roleTitle: string;
+  phone: string;
+  virtualEmail: string;
+  status: DepartmentAccountStatus;
+}
+
+export interface UsernameIndexEntry {
+  id: string; // 'un_' + sanitized usernameLower
+  usernameLower: string;
+  role: AccessCodeRole;
+  department: OfficialDepartment | '';
+  accountId: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
 }

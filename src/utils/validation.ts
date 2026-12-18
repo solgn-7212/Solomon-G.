@@ -1,5 +1,7 @@
 import {
   AbsenceReasonCategory,
+  AccessCodeRole,
+  AccessCodeStatus,
   AgeGroup,
   AnnualSubjectKey,
   AssignmentStatus,
@@ -18,6 +20,7 @@ import {
   ContributionCategory,
   ContributionPaymentMethod,
   Department,
+  DepartmentAccountStatus,
   DeptRecordStatus,
   DocumentCategory,
   EmailDeliveryStatus,
@@ -1050,6 +1053,8 @@ export function sanitizeStudentStudyMode(raw?: unknown): StudentStudyMode {
 export function validateStudentAccountPayload(input: {
   phone: string;
   password: string;
+  username?: string;
+  requireUsername?: boolean;
   firstName: string;
   fatherName: string;
   grandfatherName: string;
@@ -1069,6 +1074,11 @@ export function validateStudentAccountPayload(input: {
   }
   if (!input.password || input.password.length < 4) {
     throw new Error('የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+  }
+
+  let usernameFields: { username: string; usernameLower: string } | null = null;
+  if (input.requireUsername || (typeof input.username === 'string' && input.username.trim().length > 0)) {
+    usernameFields = validateAndNormalizeUsername(input.username || '');
   }
 
   const firstName = sanitizeText(input.firstName || '', 40);
@@ -1113,6 +1123,7 @@ export function validateStudentAccountPayload(input: {
   return {
     phoneKey,
     phone,
+    ...(usernameFields ?? {}),
     firstName,
     fatherName,
     grandfatherName,
@@ -2069,6 +2080,65 @@ export function suggestClassLevelFromAge(ageNum: number): AgeGroup {
   return 'rabay';
 }
 
+export const CLASS_LEVEL_AGE_RULES: Record<
+  ClassLevelKey,
+  { labelAm: string; minAge: number; maxAge: number; ageRangeAm: string }
+> = {
+  kedamay: { labelAm: 'ቀዳማይ ክፍል', minAge: 4, maxAge: 11, ageRangeAm: '4–11 ዓመት' },
+  kaelay: { labelAm: 'ካዕላይ ክፍል', minAge: 12, maxAge: 16, ageRangeAm: '12–16 ዓመት' },
+  salsay: { labelAm: 'ሳልሳይ ክፍል', minAge: 17, maxAge: 22, ageRangeAm: '17–22 ዓመት' },
+  rabay: { labelAm: 'ራዕባይ ክፍል', minAge: 23, maxAge: 120, ageRangeAm: '23+ ዓመት' },
+};
+
+export interface StudentClassEligibilityResult {
+  ageValid: boolean;
+  isEligible: boolean;
+  ageNum: number;
+  normalizedSelected: ClassLevelKey;
+  recommendedClass: ClassLevelKey;
+  selectedLabelAm: string;
+  recommendedLabelAm: string;
+  ageRangeAm: string;
+  messageAm: string;
+}
+
+export function evaluateStudentClassEligibility(
+  ageInput: number | undefined | null,
+  selectedClass: AgeGroup | ClassLevelKey | undefined | null
+): StudentClassEligibilityResult {
+  const normalizedSelected = normalizeClassLevel(selectedClass || 'kedamay');
+  const ageNum = typeof ageInput === 'number' && Number.isFinite(ageInput) ? Math.round(ageInput) : 0;
+  const ageValid = ageNum >= 4 && ageNum <= 120;
+  const recommendedClass = normalizeClassLevel(
+    ageValid ? suggestClassLevelFromAge(ageNum) : normalizedSelected
+  );
+  const selectedRule = CLASS_LEVEL_AGE_RULES[normalizedSelected];
+  const recommendedRule = CLASS_LEVEL_AGE_RULES[recommendedClass];
+  const isEligible =
+    ageValid && ageNum >= selectedRule.minAge && ageNum <= selectedRule.maxAge;
+
+  let messageAm = '';
+  if (!ageValid) {
+    messageAm = `ዕድሜ አልተሞላም (${selectedRule.labelAm}: ${selectedRule.ageRangeAm} ይጠይቃል)።`;
+  } else if (isEligible) {
+    messageAm = `ዕድሜው (${ageNum} ዓመት) ለ${selectedRule.labelAm} (${selectedRule.ageRangeAm}) ብቁ ነው።`;
+  } else {
+    messageAm = `ዕድሜው (${ageNum} ዓመት) ለ${selectedRule.labelAm} (${selectedRule.ageRangeAm}) አይመጥንም፤ የሚመከረው ${recommendedRule.labelAm} (${recommendedRule.ageRangeAm}) ነው።`;
+  }
+
+  return {
+    ageValid,
+    isEligible,
+    ageNum,
+    normalizedSelected,
+    recommendedClass,
+    selectedLabelAm: selectedRule.labelAm,
+    recommendedLabelAm: recommendedRule.labelAm,
+    ageRangeAm: selectedRule.ageRangeAm,
+    messageAm,
+  };
+}
+
 export function formatFirestoreUserError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   if (!raw) return fallback;
@@ -2264,6 +2334,8 @@ export async function hashTeacherPassword(
 export function validateTeacherAccountPayload(input: {
   phone: string;
   password: string;
+  username?: string;
+  requireUsername?: boolean;
   firstName: string;
   fatherName: string;
   grandfatherName: string;
@@ -2287,6 +2359,11 @@ export function validateTeacherAccountPayload(input: {
   }
   if (!input.password || input.password.trim().length < 4) {
     throw new Error('የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+  }
+
+  let usernameFields: { username: string; usernameLower: string } | null = null;
+  if (input.requireUsername || (typeof input.username === 'string' && input.username.trim().length > 0)) {
+    usernameFields = validateAndNormalizeUsername(input.username || '');
   }
 
   const firstName = sanitizeText(input.firstName || '', 40);
@@ -2334,6 +2411,7 @@ export function validateTeacherAccountPayload(input: {
   return {
     phoneKey,
     phone,
+    ...(usernameFields ?? {}),
     firstName,
     fatherName,
     grandfatherName,
@@ -3635,6 +3713,8 @@ const VALID_PARENT_COMMENT_CATEGORIES: ParentCommentCategory[] = [
 export function validateParentAccountPayload(input: {
   phone: string;
   password?: string;
+  username?: string;
+  requireUsername?: boolean;
   fullName: string;
   relationship: ParentRelationship;
   email?: string;
@@ -3646,6 +3726,10 @@ export function validateParentAccountPayload(input: {
   const phone = sanitizeText(input.phone, 24);
   if (phone.length < 9) {
     throw new Error('ትክክለኛ የወላጅ ስልክ ቁጥር ያስገቡ።');
+  }
+  let usernameFields: { username: string; usernameLower: string } | null = null;
+  if (input.requireUsername || (typeof input.username === 'string' && input.username.trim().length > 0)) {
+    usernameFields = validateAndNormalizeUsername(input.username || '');
   }
   const fullName = sanitizeText(input.fullName, 120);
   if (fullName.length < 2) {
@@ -3686,6 +3770,7 @@ export function validateParentAccountPayload(input: {
   return {
     phoneKey,
     phone,
+    ...(usernameFields ?? {}),
     fullName,
     relationship,
     email,
@@ -3798,5 +3883,266 @@ export function validateMonthlyDuesConfigPayload(input: {
     updatedByName,
   };
 }
+
+export function validateRegistrationPaymentConfigPayload(input: {
+  bankOrChannelName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  secondaryChannelName?: string;
+  secondaryAccountNumber?: string;
+  feeAmountEtb: number;
+  note?: string;
+  isEnabled: boolean;
+  updatedByName?: string;
+}) {
+  const bankOrChannelName = sanitizeText(input.bankOrChannelName, 80);
+  if (bankOrChannelName.length < 2) {
+    throw new Error('እባክዎ የባንክ ወይም የክፍያ መንገድ ስም (ለምሳሌ፡ CBE / Telebirr) ያስገቡ።');
+  }
+  const accountNumber = sanitizeText(input.accountNumber, 64);
+  if (accountNumber.length < 3) {
+    throw new Error('እባክዎ ትክክለኛ የክፍያ አካውንት ቁጥር ወይም ስልክ ቁጥር ያስገቡ።');
+  }
+  const accountHolderName = sanitizeText(input.accountHolderName, 120);
+  if (accountHolderName.length < 2) {
+    throw new Error('እባክዎ የአካውንቱን ባለቤት/የት/ቤቱን ስም ያስገቡ።');
+  }
+  const secondaryChannelName = sanitizeText(input.secondaryChannelName || '', 80);
+  const secondaryAccountNumber = sanitizeText(input.secondaryAccountNumber || '', 64);
+  if ((secondaryChannelName && !secondaryAccountNumber) || (!secondaryChannelName && secondaryAccountNumber)) {
+    throw new Error('ሁለተኛ የክፍያ አማራጭ ካስገቡ የባንኩን ስምና አካውንት ቁጥር አንድ ላይ ይሙሉ።');
+  }
+  const feeAmountEtb = Math.round(Number(input.feeAmountEtb) * 100) / 100;
+  if (!Number.isFinite(feeAmountEtb) || feeAmountEtb < 0 || feeAmountEtb > 100000) {
+    throw new Error('የምዝገባ ክፍያ መጠን ከ0 እስከ 100,000 ብር መሆን አለበት።');
+  }
+  const note = sanitizeText(input.note || '', 400);
+  const updatedByName = sanitizeText(input.updatedByName || 'ዋና አስተዳዳሪ', 120) || 'ዋና አስተዳዳሪ';
+
+  return {
+    bankOrChannelName,
+    accountNumber,
+    accountHolderName,
+    ...(secondaryChannelName && secondaryAccountNumber
+      ? { secondaryChannelName, secondaryAccountNumber }
+      : {}),
+    feeAmountEtb,
+    ...(note ? { note } : {}),
+    isEnabled: Boolean(input.isEnabled),
+    updatedByName,
+  };
+}
+
+// ============================================================================
+// ADMIN-ISSUED ACCESS CODES, USERNAMES & ISOLATED DEPARTMENT ACCOUNTS
+// ============================================================================
+
+const OFFICIAL_DEPARTMENTS_LIST: readonly OfficialDepartment[] = [
+  'education_training',
+  'mezmur_arts',
+  'hr_admin',
+  'program_gubae',
+  'finance_property',
+  'info_relations',
+  'planning_dev',
+];
+
+const DEPT_CODE_PREFIX_MAP: Record<OfficialDepartment, string> = {
+  education_training: 'EDU',
+  mezmur_arts: 'MEZ',
+  hr_admin: 'HRA',
+  program_gubae: 'PRG',
+  finance_property: 'FIN',
+  info_relations: 'INF',
+  planning_dev: 'PLN',
+};
+
+const VALID_ACCESS_CODE_ROLES: readonly AccessCodeRole[] = [
+  'department',
+  'teacher',
+  'student',
+  'parent',
+];
+
+const ACCESS_CODE_SAFE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function validateAndNormalizeUsername(raw: string): {
+  username: string;
+  usernameLower: string;
+} {
+  const username = (raw || '').trim();
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) {
+    throw new Error(
+      'የተጠቃሚ ስም (Username) ከ3 እስከ 32 የእንግሊዝኛ ፊደላት፣ ቁጥሮች፣ _ ወይም - ብቻ መሆን አለበት (ክፍተት ወይም ነጥብ አይፈቀድም)።'
+    );
+  }
+  return {
+    username,
+    usernameLower: username.toLowerCase(),
+  };
+}
+
+export function usernameToIndexId(usernameLower: string): string {
+  const clean = (usernameLower || '').trim().toLowerCase();
+  if (!/^[a-z0-9_-]{3,32}$/.test(clean)) {
+    throw new Error('የተጠቃሚ ስም ትክክል አይደለም።');
+  }
+  return `un_${clean}`;
+}
+
+export function normalizeAccessCodeInput(raw: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+export function generateReadableAccessCode(
+  role: AccessCodeRole,
+  department?: OfficialDepartment
+): string {
+  let tag = 'USR';
+  if (role === 'department') {
+    tag = department ? DEPT_CODE_PREFIX_MAP[department] || 'DEP' : 'DEP';
+  } else if (role === 'teacher') {
+    tag = 'TEA';
+  } else if (role === 'student') {
+    tag = 'STU';
+  } else if (role === 'parent') {
+    tag = 'PAR';
+  }
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let part1 = '';
+  let part2 = '';
+  for (let i = 0; i < 4; i += 1) {
+    part1 += ACCESS_CODE_SAFE_CHARS[bytes[i] % ACCESS_CODE_SAFE_CHARS.length];
+    part2 += ACCESS_CODE_SAFE_CHARS[bytes[i + 4] % ACCESS_CODE_SAFE_CHARS.length];
+  }
+  return `DTKM-${tag}-${part1}-${part2}`;
+}
+
+export async function hashAccessCode(normalizedCode: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(`dtkm-access-code-v1:${normalizedCode}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function getAccessCodeDocId(rawCode: string): Promise<{
+  normalizedCode: string;
+  codeHash: string;
+  codeId: string;
+}> {
+  const normalizedCode = normalizeAccessCodeInput(rawCode);
+  if (normalizedCode.length < 4 || normalizedCode.length > 48 || !/^[A-Z0-9_-]+$/.test(normalizedCode)) {
+    throw new Error('እባክዎ ትክክለኛ የመግቢያ ኮድ (ከ4 እስከ 48 ፊደላት/ቁጥሮች) ያስገቡ።');
+  }
+  const codeHash = await hashAccessCode(normalizedCode);
+  const codeId = `ac_${codeHash.slice(0, 32)}`;
+  return { normalizedCode, codeHash, codeId };
+}
+
+export async function hashDeptAccountPassword(
+  salt: string,
+  department: OfficialDepartment,
+  usernameLower: string,
+  password: string
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(`dtkm-dept-v1:${salt}:${department}:${usernameLower}:${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function validateRegistrationAccessCodePayload(input: {
+  role: AccessCodeRole;
+  department?: OfficialDepartment | '';
+  codeDisplay: string;
+  label?: string;
+  maxUses: number;
+  autoApprove?: boolean;
+}) {
+  if (!VALID_ACCESS_CODE_ROLES.includes(input.role)) {
+    throw new Error('የመግቢያ ኮዱ ሚና ትክክል አይደለም።');
+  }
+  let department: OfficialDepartment | '' = '';
+  if (input.role === 'department') {
+    if (!input.department || !OFFICIAL_DEPARTMENTS_LIST.includes(input.department)) {
+      throw new Error('ለክፍል መግቢያ ኮድ ከ7ቱ ክፍላት አንዱን መምረጥ አለብዎት።');
+    }
+    department = input.department;
+  }
+  const codeDisplay = normalizeAccessCodeInput(input.codeDisplay);
+  if (codeDisplay.length < 4 || codeDisplay.length > 48 || !/^[A-Z0-9_-]+$/.test(codeDisplay)) {
+    throw new Error('የመግቢያ ኮዱ ከ4 እስከ 48 የእንግሊዝኛ ፊደላት/ቁጥሮች ወይም (-) መሆን አለበት።');
+  }
+  const label = sanitizeText(input.label || '', 120);
+  const maxUses = Math.trunc(Number(input.maxUses));
+  if (!Number.isFinite(maxUses) || maxUses < 1 || maxUses > 5000) {
+    throw new Error('የአጠቃቀም ብዛት ከ1 እስከ 5000 መሆን አለበት።');
+  }
+  const autoApprove =
+    input.role === 'department' || input.role === 'parent'
+      ? true
+      : Boolean(input.autoApprove);
+
+  return {
+    role: input.role,
+    department,
+    codeDisplay,
+    label,
+    maxUses,
+    autoApprove,
+    status: 'active' as AccessCodeStatus,
+  };
+}
+
+export function validateDepartmentAccountPayload(input: {
+  department: OfficialDepartment;
+  username: string;
+  password: string;
+  fullName: string;
+  roleTitle: string;
+  phone?: string;
+}) {
+  if (!OFFICIAL_DEPARTMENTS_LIST.includes(input.department)) {
+    throw new Error('የተመረጠው ክፍል ትክክል አይደለም።');
+  }
+  const { username, usernameLower } = validateAndNormalizeUsername(input.username);
+  const pw = (input.password || '').trim();
+  if (pw.length < 4 || pw.length > 64) {
+    throw new Error('የይለፍ ቃል (Password) ከ4 እስከ 64 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+  }
+  const fullName = sanitizeText(input.fullName || '', 120);
+  if (fullName.length < 2) {
+    throw new Error('እባክዎ ሙሉ ስምዎን (ቢያንስ 2 ፊደላት) ያስገቡ።');
+  }
+  const roleTitle = sanitizeText(input.roleTitle || '', 100) || 'የክፍል አገልጋይ';
+  if (roleTitle.length < 2) {
+    throw new Error('እባክዎ የአገልግሎት ድርሻዎን / ማዕረግዎን ያስገቡ።');
+  }
+  const rawPhone = (input.phone || '').trim();
+  const phone = rawPhone ? sanitizeText(rawPhone, 24) : '';
+  const accountId = `dep_${input.department}__${usernameLower}`;
+  const virtualEmail = `${accountId}@dtkm.local`;
+
+  return {
+    department: input.department,
+    username,
+    usernameLower,
+    fullName,
+    roleTitle,
+    phone,
+    accountId,
+    virtualEmail,
+    status: 'approved' as DepartmentAccountStatus,
+  };
+}
+
 
 

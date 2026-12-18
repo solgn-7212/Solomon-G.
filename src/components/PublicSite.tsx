@@ -43,6 +43,10 @@ import {
   useClassCurricula,
 } from '../data/educationCurriculum';
 import {
+  formatDateTimeToEthiopianAm,
+  getCurrentEthiopianYear,
+} from '../utils/ethiopianCalendar';
+import {
   AbsenceRequest,
   AnnualSubjectKey,
   Assignment,
@@ -63,6 +67,7 @@ import {
   NotificationPriority,
   OfficialDepartment,
   PageRoute,
+  RegistrationPaymentConfig,
   ResultVisibilityConfig,
   ServiceRosterEntry,
   SpiritualQuestion,
@@ -141,7 +146,10 @@ interface PublicSiteProps {
   studentSession: StudentSession | null;
   studentAccount?: StudentAccount | null;
   studentDelegate?: StudentDelegate | null;
-  onStudentSignInSuccess: (session: StudentSession) => void;
+  onStudentSignInSuccess: (
+    session: StudentSession,
+    options?: { rememberDevice?: boolean }
+  ) => void;
   onStudentSignOut: () => void;
   teachings: Teaching[];
   mezmurs: Mezmur[];
@@ -154,6 +162,7 @@ interface PublicSiteProps {
   studentResults: StudentAnnualResult[];
   resultVisibility?: ResultVisibilityConfig | null;
   monthlyDuesConfig?: MonthlyDuesConfig | null;
+  registrationPaymentConfig?: RegistrationPaymentConfig | null;
   studentAttendance?: AttendanceRecord[];
   studentAbsenceRequests?: AbsenceRequest[];
   studentNotifications?: StudentNotification[];
@@ -201,6 +210,7 @@ export function PublicSite(props: PublicSiteProps) {
     studentResults,
     resultVisibility = null,
     monthlyDuesConfig = null,
+    registrationPaymentConfig = null,
     studentAttendance = [],
     studentAbsenceRequests = [],
     studentNotifications = [],
@@ -480,24 +490,7 @@ export function PublicSite(props: PublicSiteProps) {
   }, [isApprovedStudent, visibleNotifications, readNotifSet, dataLoading, activeWeekendReminder]);
 
   const formatNotifDate = (ts: unknown): string => {
-    if (
-      ts &&
-      typeof ts === 'object' &&
-      'toDate' in ts &&
-      typeof (ts as { toDate: () => Date }).toDate === 'function'
-    ) {
-      try {
-        return (ts as { toDate: () => Date }).toDate().toLocaleString('am-ET', {
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-      } catch {
-        return 'አዲስ';
-      }
-    }
-    return 'አዲስ';
+    return formatDateTimeToEthiopianAm(ts, { includeTime: true, emptyLabel: 'አዲስ' });
   };
 
   const publishedTeachings = useMemo(
@@ -744,7 +737,7 @@ export function PublicSite(props: PublicSiteProps) {
     id: Exclude<PageRoute, 'admin' | 'teacher' | `dept/${OfficialDepartment}`>;
     label: string;
   }[] = [
-    { id: 'home', label: 'መነሻ' },
+    { id: 'home', label: 'ቀዳሚ ገጽ' },
     { id: 'schedule', label: 'መርሐግብር' },
     { id: 'calendar', label: 'ቀን መቁጠሪያ' },
     { id: 'contact', label: 'ያግኙን' },
@@ -847,85 +840,83 @@ export function PublicSite(props: PublicSiteProps) {
     <div className="min-h-screen brana-desk text-[#1F1915] flex flex-col">
       {/* Solid Royal Lapis Top Header Bar (3-zone contract) */}
       <header className="sticky top-0 z-40 bg-[#143A6B] text-white shadow-sm border-b border-[#0E294D]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[70px] flex items-center justify-between gap-4 lg:gap-8">
           {/* Zone 1: Brand Crest & Single-Line Title */}
           <button
             type="button"
             onClick={() => go('home')}
-            className="inline-flex items-center gap-2.5 sm:gap-3 text-sm sm:text-lg font-semibold tracking-tight text-white whitespace-nowrap min-w-0 font-editorial cursor-pointer text-left"
+            className="inline-flex items-center gap-2.5 sm:gap-3 text-sm sm:text-base lg:text-lg font-semibold tracking-tight text-white whitespace-nowrap min-w-0 font-editorial cursor-pointer text-left"
           >
-            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#FBF4E2] border border-[#C9973E] flex items-center justify-center shrink-0">
-              <EthiopianCrossMark className="w-4 h-4 sm:w-5 sm:h-5" />
+            <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#FBF4E2] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+              <EthiopianCrossMark className="w-full h-full border-0" />
             </span>
             <span className="truncate">{t.brandFull}</span>
           </button>
 
-          {/* Zone 2: Student learning links ONLY visible to approved students */}
+          {/* Zone 2 & 3: Approved Student Navigation */}
           {isApprovedStudent ? (
             <>
-              <div className="hidden md:flex items-center gap-5">
-                <nav
-                  aria-label="Primary Navigation"
-                  className="flex items-center gap-4 lg:gap-5 text-sm font-medium"
-                >
-                  {navLinks.map((link) => {
-                    const active = currentPage === link.id;
-                    return (
-                      <button
-                        key={link.id}
-                        type="button"
-                        onClick={() => go(link.id)}
-                        className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          active
-                            ? 'text-white underline underline-offset-8 decoration-2'
-                            : 'text-white/85 hover:text-white hover:underline underline-offset-4'
-                        }`}
-                      >
-                        {link.label}
-                      </button>
-                    );
-                  })}
-                </nav>
+              <nav
+                aria-label="Primary Navigation"
+                className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium"
+              >
+                {navLinks.map((link) => {
+                  const active = currentPage === link.id;
+                  return (
+                    <button
+                      key={link.id}
+                      type="button"
+                      onClick={() => go(link.id)}
+                      className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'text-white font-semibold border-amber-300'
+                          : 'text-white/85 border-transparent hover:text-white hover:border-white/40'
+                      }`}
+                    >
+                      {link.label}
+                    </button>
+                  );
+                })}
+              </nav>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    aria-label="የተማሪዎች ውይይት"
-                    onClick={openStudentChat}
-                    className="relative px-3 py-1.5 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <MessagesSquare className="w-4 h-4" />
-                    <span>ውይይት</span>
-                    {unreadChatCount > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums bg-emerald-400 text-[#1F1915] rounded-full leading-none">
-                        {unreadChatCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="ፍለጋ"
-                    title="ፍለጋ (Ctrl+K)"
-                    onClick={() => setSearchOpen(true)}
-                    className="p-2 text-white/90 hover:text-white hover:bg-white/15 rounded-md transition-colors cursor-pointer"
-                  >
-                    <Search className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="የተማሪዎች መልእክቶች"
-                    onClick={() => setNotifPanelOpen(true)}
-                    className="relative px-3 py-1.5 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Bell className="w-4 h-4" />
-                    <span>መልእክት</span>
-                    {unreadNotifications.length > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums bg-amber-400 text-[#1F1915] rounded-full leading-none">
-                        {unreadNotifications.length}
-                      </span>
-                    )}
-                  </button>
-                </div>
+              <div className="hidden md:flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  aria-label="የተማሪዎች ውይይት"
+                  onClick={openStudentChat}
+                  className="relative px-3.5 py-2 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <MessagesSquare className="w-4 h-4" />
+                  <span>ውይይት</span>
+                  {unreadChatCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums bg-emerald-400 text-[#1F1915] rounded-full leading-none">
+                      {unreadChatCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="ፍለጋ"
+                  title="ፍለጋ (Ctrl+K)"
+                  onClick={() => setSearchOpen(true)}
+                  className="p-2 text-white/90 hover:text-white hover:bg-white/15 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="የተማሪዎች መልእክቶች"
+                  onClick={() => setNotifPanelOpen(true)}
+                  className="relative px-3.5 py-2 text-xs font-semibold bg-[#FBF4E2] hover:bg-white text-[#143A6B] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Bell className="w-4 h-4" />
+                  <span>መልእክት</span>
+                  {unreadNotifications.length > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums bg-[#8B1E1E] text-white rounded-full leading-none">
+                      {unreadNotifications.length}
+                    </span>
+                  )}
+                </button>
               </div>
 
               {/* Zone 3: Mobile notifications bell, search & menu button */}
@@ -934,7 +925,7 @@ export function PublicSite(props: PublicSiteProps) {
                   type="button"
                   aria-label="ፍለጋ"
                   onClick={() => setSearchOpen(true)}
-                  className="p-2 text-white border border-white/30 rounded-md cursor-pointer"
+                  className="p-2 text-white border border-white/30 rounded-lg cursor-pointer"
                 >
                   <Search className="w-5 h-5" />
                 </button>
@@ -942,7 +933,7 @@ export function PublicSite(props: PublicSiteProps) {
                   type="button"
                   aria-label="የተማሪዎች መልእክቶች"
                   onClick={() => setNotifPanelOpen(true)}
-                  className="relative p-2 text-white border border-white/30 rounded-md cursor-pointer"
+                  className="relative p-2 text-white border border-white/30 rounded-lg cursor-pointer"
                 >
                   <Bell className="w-5 h-5" />
                   {unreadNotifications.length > 0 && (
@@ -955,7 +946,7 @@ export function PublicSite(props: PublicSiteProps) {
                   type="button"
                   aria-label="Toggle navigation menu"
                   onClick={() => setMobileMenuOpen((prev) => !prev)}
-                  className="p-2 text-white border border-white/30 rounded-md cursor-pointer"
+                  className="p-2 text-white border border-white/30 rounded-lg cursor-pointer"
                 >
                   {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
                 </button>
@@ -965,7 +956,7 @@ export function PublicSite(props: PublicSiteProps) {
             <>
               <nav
                 aria-label="Public Navigation"
-                className="hidden md:flex items-center gap-5 text-sm font-medium"
+                className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-medium"
               >
                 {visitorNavLinks.map((link) => {
                   const active = currentPage === link.id;
@@ -974,10 +965,10 @@ export function PublicSite(props: PublicSiteProps) {
                       key={link.id}
                       type="button"
                       onClick={() => go(link.id)}
-                      className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         active
-                          ? 'text-white underline underline-offset-8 decoration-2'
-                          : 'text-white/85 hover:text-white hover:underline underline-offset-4'
+                          ? 'text-white font-semibold border-amber-300'
+                          : 'text-white/85 border-transparent hover:text-white hover:border-white/40'
                       }`}
                     >
                       {link.label}
@@ -986,13 +977,13 @@ export function PublicSite(props: PublicSiteProps) {
                 })}
               </nav>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   aria-label="ፍለጋ"
                   title="ፍለጋ (Ctrl+K)"
                   onClick={() => setSearchOpen(true)}
-                  className="p-2 text-white/90 hover:text-white hover:bg-white/15 rounded-md transition-colors cursor-pointer"
+                  className="p-2 text-white/90 hover:text-white hover:bg-white/15 rounded-lg transition-colors cursor-pointer"
                 >
                   <Search className="w-4 h-4" />
                 </button>
@@ -1006,7 +997,7 @@ export function PublicSite(props: PublicSiteProps) {
                       onNavigate('home');
                     }
                   }}
-                  className="px-3.5 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold bg-[#FBF4E2] hover:bg-white text-[#143A6B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs sm:text-sm font-semibold bg-[#FBF4E2] hover:bg-white text-[#143A6B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   የተማሪ መግቢያ
                 </button>
@@ -1014,7 +1005,7 @@ export function PublicSite(props: PublicSiteProps) {
                   type="button"
                   aria-label="Toggle public navigation menu"
                   onClick={() => setMobileMenuOpen((prev) => !prev)}
-                  className="p-2 text-white border border-white/30 rounded-md cursor-pointer md:hidden"
+                  className="p-2 text-white border border-white/30 rounded-lg cursor-pointer md:hidden"
                 >
                   {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
                 </button>
@@ -1087,23 +1078,24 @@ export function PublicSite(props: PublicSiteProps) {
             studentGateOpen ? (
               <div className="relative flex-1 flex items-center justify-center overflow-hidden bg-gradient-to-br from-[#0B3266] via-[#2C2117] to-[#24170E] px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
                 <img
-                  src={ASSETS.heroSanctuary}
-                  alt="የደብረ ታቦር ቅዱስ ሚካኤል ቤተክርስቲያን አውደ ምሕረት"
+                  src={ASSETS.studentGateBackdrop}
+                  alt="የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት እና ማኅበረ ካህናት ጉባኤ"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className="absolute inset-0 w-full h-full object-cover object-center"
                 />
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/65 via-[#1F160E]/55 to-[#1F160E]"
+                  className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/55 via-[#14110E]/45 to-[#14110E]/85"
                 />
                 <div className="relative z-10 w-full flex items-center justify-center">
                   <StudentAuthGate
                     initialMode="login"
+                    registrationPaymentConfig={registrationPaymentConfig}
                     externalPendingAccount={pendingStudentAccount}
                     onPendingAccountRegistered={onPendingStudentAccount}
                     onClearPendingAccount={onClearPendingStudentAccount}
-                    onAuthenticated={(session) => {
-                      onStudentSignInSuccess(session);
+                    onAuthenticated={(session, options) => {
+                      onStudentSignInSuccess(session, options);
                       setStudentGateOpen(false);
                       setBookOpened(true);
                     }}
@@ -1113,135 +1105,124 @@ export function PublicSite(props: PublicSiteProps) {
                 </div>
               </div>
             ) : (
-              /* Modern Architectural Split Hero + 4-Column Operational Utility Strip */
-              <section className="bg-[#FFFDF7] border-b border-[#DFCFAF]">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 lg:py-16">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-                    {/* Left Column: Editorial Value Proposition & Primary Action */}
-                    <div className="lg:col-span-7 flex flex-col justify-between space-y-8 py-1">
-                      <div className="space-y-5">
-                        <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#8B1E1E]">
-                          <EthiopianCrossMark className="w-4 h-4 shrink-0" />
-                          <span>በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ</span>
-                        </div>
-
-                        <h1 className="text-[clamp(2rem,3.8vw,3.35rem)] font-bold text-[#143A6B] leading-[1.16] tracking-tight text-balance max-w-2xl">
-                          {t.brandFull}
-                        </h1>
-
-                        <p className="text-base sm:text-lg text-[#4A3E31] leading-relaxed max-w-2xl">
-                          በሃይማኖት፣ በምግባርና በቅዱስ ያሬድ ዜማ የታነጸ ትውልድ ማፍራት — የመንፈሳዊ ትምህርቶች፣ የፈተናና ውጤት፣ የመዝሙራት እና የጉባኤ መርሐግብር ዲጂታል ማዕከል።
-                        </p>
-
-                        <div className="pt-2 flex flex-wrap items-center gap-3.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (canOpenBook) {
-                                setBookOpened(true);
-                              } else {
-                                setStudentGateOpen(true);
-                              }
-                            }}
-                            className="px-7 py-3.5 text-sm sm:text-base font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] shadow-sm transition-colors inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <BookOpen className="w-5 h-5" />
-                            <span>መጽሐፉን ክፈት</span>
-                          </button>
-
-                          {!isApprovedStudent && (
-                            <button
-                              type="button"
-                              onClick={() => go('register')}
-                              className="px-5 py-3.5 text-sm font-semibold bg-[#FAF7F0] border border-[#D4C29E] text-[#143A6B] rounded-lg hover:border-[#143A6B] hover:bg-[#F3E7C9] transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              <UserPlus className="w-4 h-4 text-[#8B1E1E]" />
-                              <span>አባልነት ምዝገባ</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-5 border-t border-[#DFCFAF] flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-[#52473A]">
-                        {isApprovedStudent && studentSession ? (
-                          <p className="font-semibold text-emerald-800">
-                            ተማሪ፡ {studentSession.fullName} ·{' '}
-                            <span className="font-mono tabular-nums">{studentSession.phone}</span>
-                          </p>
-                        ) : (
-                          <p>
-                            የመጽሐፉ ዲጂታል ትምህርቶችና ፈተናዎች ለተመዘገቡና ለጸደቁ ተማሪዎች ክፍት ናቸው
-                          </p>
-                        )}
-
-                        <div className="flex items-center gap-4 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => go('parent')}
-                            className="font-semibold text-[#143A6B] hover:text-[#8B1E1E] hover:underline inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>የወላጅ መከታተያ</span>
-                          </button>
-                        </div>
-                      </div>
+              /* Centered Architectural Exhibition Hero + Panoramic Sanctuary Visual + Utility Ribbon */
+              <section className="bg-[#FBF9F5] border-b border-[#E5DEC9]">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-10 sm:pt-14 sm:pb-12 space-y-10">
+                  {/* Centered Editorial Value Proposition */}
+                  <div className="max-w-3xl mx-auto text-center space-y-5">
+                    <div className="inline-flex items-center justify-center gap-2 text-xs font-semibold text-[#8B1E1E]">
+                      <EthiopianCrossMark className="w-4 h-4 shrink-0" />
+                      <span>በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ</span>
                     </div>
 
-                    {/* Right Column: Architectural Sanctuary Focal Visual */}
-                    <div className="lg:col-span-5 flex flex-col">
-                      <div className="relative flex-1 min-h-[290px] sm:min-h-[360px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-[#DFCFAF] bg-[#143A6B] flex flex-col justify-end">
-                        <img
-                          src={ASSETS.heroSanctuary}
-                          alt="የደብረ ታቦር ቅዱስ ሚካኤል ቤተክርስቲያን አውደ ምሕረት"
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 w-full h-full object-cover"
-                        />
-                        <div
-                          aria-hidden="true"
-                          className="absolute inset-0 bg-gradient-to-t from-[#0A1D38]/90 via-[#0A1D38]/25 to-transparent"
-                        />
-                        <div className="relative z-10 p-6 flex items-end justify-between gap-4 text-white">
-                          <div className="space-y-1">
-                            <p className="text-xs font-medium text-amber-200">
-                              ምድብ ሦስት አጥቢያ መዋቅር · ደብረ ታቦር
-                            </p>
-                            <p className="text-base sm:text-lg font-bold leading-snug">
-                              የደብረ ታቦር ቅዱስ ሚካኤል ቤተክርስቲያን
-                            </p>
-                          </div>
-                          <span className="w-11 h-11 rounded-full bg-[#FAF7F0] border border-[#C9973E] flex items-center justify-center shrink-0">
-                            <EthiopianCrossMark className="w-6 h-6" />
-                          </span>
-                        </div>
+                    <h1 className="text-[clamp(2rem,4vw,3.4rem)] font-bold text-[#143A6B] leading-[1.18] tracking-tight text-balance">
+                      {t.brandFull}
+                    </h1>
+
+                    <p className="text-base sm:text-lg text-[#3D3329] leading-relaxed max-w-2xl mx-auto">
+                      በሃይማኖት፣ በምግባርና በቅዱስ ያሬድ ዜማ የታነጸ ትውልድ ማፍራት — የመንፈሳዊ ትምህርቶች፣ የፈተናና ውጤት፣ የመዝሙራት እና የጉባኤ መርሐግብር ዲጂታል ማዕከል።
+                    </p>
+
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (canOpenBook) {
+                            setBookOpened(true);
+                          } else {
+                            setStudentGateOpen(true);
+                          }
+                        }}
+                        className="px-7 py-3.5 text-sm sm:text-base font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] shadow-sm transition-colors inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <BookOpen className="w-5 h-5" />
+                        <span>መጽሐፉን ክፈት</span>
+                      </button>
+
+                      {!isApprovedStudent && (
+                        <button
+                          type="button"
+                          onClick={() => go('register')}
+                          className="px-6 py-3.5 text-sm font-semibold bg-white border border-[#D4C29E] text-[#143A6B] rounded-lg hover:border-[#143A6B] hover:bg-[#F3E7C9]/50 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <UserPlus className="w-4 h-4 text-[#8B1E1E]" />
+                          <span>አባልነት ምዝገባ</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => go('parent')}
+                        className="px-4 py-3 text-sm font-semibold text-[#143A6B] hover:text-[#8B1E1E] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      >
+                        <UserCheck className="w-4 h-4" />
+                        <span>የወላጅ መከታተያ</span>
+                      </button>
+                    </div>
+
+                    <div className="pt-1 text-xs sm:text-sm text-[#5C4E3D]">
+                      {isApprovedStudent && studentSession ? (
+                        <p className="font-semibold text-emerald-800">
+                          ተማሪ፡ {studentSession.fullName} ·{' '}
+                          <span className="font-mono tabular-nums">{studentSession.phone}</span>
+                        </p>
+                      ) : (
+                        <p>
+                          የመጽሐፉ ዲጂታል ትምህርቶችና ፈተናዎች ለተመዘገቡና ለጸደቁ ተማሪዎች ክፍት ናቸው
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Panoramic Sanctuary Focal Visual Frame */}
+                  <div className="relative h-[260px] sm:h-[360px] lg:h-[420px] rounded-2xl overflow-hidden border border-[#E5DEC9] bg-[#143A6B] flex flex-col justify-end">
+                    <img
+                      src={ASSETS.heroSanctuary}
+                      alt="በመሰራት ላይ ያለው የደብረ ታቦር ቅዱስ ሚካኤል ህንጻ ቤተክርስቲያን"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-[#0A1D38]/90 via-[#0A1D38]/25 to-transparent"
+                    />
+                    <div className="relative z-10 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-white">
+                      <div className="space-y-1">
+                        <p className="text-lg sm:text-2xl font-bold leading-snug">
+                          በመሰራት ላይ ያለው የደብረ ታቦር ቅዱስ ሚካኤል ህንጻ ቤተክርስቲያን
+                        </p>
                       </div>
+                      <span className="w-12 h-12 rounded-full bg-[#FAF7F0] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+                        <EthiopianCrossMark className="w-full h-full border-0" />
+                      </span>
                     </div>
                   </div>
                 </div>
 
                 {/* Full-Width 4-Column Operational Utility Strip */}
-                <div className="border-t border-[#DFCFAF] bg-[#F4EFE4]/65">
-                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#DFCFAF]">
-                    <div className="py-4 sm:px-5 first:sm:pl-0 flex items-center justify-between lg:block gap-2">
+                <div className="border-t border-[#E5DEC9] bg-white">
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5DEC9]">
+                    <div className="py-5 sm:px-6 first:sm:pl-0 flex items-center justify-between lg:block gap-2">
                       <p className="text-xs font-medium text-[#5C4E3D]">ሳምንታዊ ጉባኤ</p>
-                      <p className="text-sm font-bold text-[#143A6B] tabular-nums mt-0.5">
+                      <p className="text-sm font-bold text-[#143A6B] tabular-nums mt-1">
                         ዘወትር እሑድ 2:00 – 5:30
                       </p>
                     </div>
-                    <div className="py-4 sm:px-5 flex items-center justify-between lg:block gap-2">
+                    <div className="py-5 sm:px-6 flex items-center justify-between lg:block gap-2">
                       <p className="text-xs font-medium text-[#5C4E3D]">መደበኛ እና የርቀት ትምህርት</p>
-                      <p className="text-sm font-bold text-[#143A6B] mt-0.5">
-                        መደበኛ፡ ቅዳሜና እሑድ · የርቀት፡ Coming Soon
+                      <p className="text-sm font-bold text-[#143A6B] mt-1">
+                        መደበኛ፡ ቅዳሜና እሑድ · የርቀት፡ በቅርቡ
                       </p>
                     </div>
-                    <div className="py-4 sm:px-5 flex items-center justify-between lg:block gap-2">
+                    <div className="py-5 sm:px-6 flex items-center justify-between lg:block gap-2">
                       <p className="text-xs font-medium text-[#5C4E3D]">የትምህርት እርከኖች</p>
-                      <p className="text-sm font-bold text-[#143A6B] tabular-nums mt-0.5">
+                      <p className="text-sm font-bold text-[#143A6B] tabular-nums mt-1">
                         4 ክፍላት (ቀዳማይ – ራብዓይ)
                       </p>
                     </div>
-                    <div className="py-4 sm:px-5 last:sm:pr-0 flex items-center justify-between lg:block gap-2">
+                    <div className="py-5 sm:px-6 last:sm:pr-0 flex items-center justify-between lg:block gap-2">
                       <p className="text-xs font-medium text-[#5C4E3D]">ተቋማዊ አደረጃጀት</p>
-                      <p className="text-sm font-bold text-[#8B1E1E] tabular-nums mt-0.5">
+                      <p className="text-sm font-bold text-[#8B1E1E] tabular-nums mt-1">
                         7 የአገልግሎት ክፍላት
                       </p>
                     </div>
@@ -1252,14 +1233,14 @@ export function PublicSite(props: PublicSiteProps) {
           ) : (
             <div className="relative flex-1 flex items-center justify-center overflow-hidden bg-gradient-to-br from-[#0B3266] via-[#2C2117] to-[#24170E] px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
               <img
-                src={ASSETS.heroSanctuary}
-                alt="የደብረ ታቦር ቅዱስ ሚካኤል ቤተክርስቲያን አውደ ምሕረት"
+                src={ASSETS.studentGateBackdrop}
+                alt="የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት እና ማኅበረ ካህናት ጉባኤ"
                 referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover"
+                className="absolute inset-0 w-full h-full object-cover object-center"
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/60 via-[#1F160E]/45 to-[#1F160E]"
+                className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/55 via-[#14110E]/45 to-[#14110E]/85"
               />
               <div className="relative z-10 w-full flex items-center justify-center">
                 {renderBranaBookShell(
@@ -1384,7 +1365,6 @@ export function PublicSite(props: PublicSiteProps) {
           {(!bookOpened || !isApprovedStudent) && !studentGateOpen && (
             <PublicLandingSections
               events={events}
-              galleryPhotos={galleryPhotos}
               onNavigate={go}
               onOpenSearch={() => setSearchOpen(true)}
               onOpenStudentGate={() => setStudentGateOpen(true)}
@@ -1413,8 +1393,9 @@ export function PublicSite(props: PublicSiteProps) {
               </div>
               <StudentAuthGate
                 initialMode="login"
-                onAuthenticated={(session) => {
-                  onStudentSignInSuccess(session);
+                registrationPaymentConfig={registrationPaymentConfig}
+                onAuthenticated={(session, options) => {
+                  onStudentSignInSuccess(session, options);
                   setBookOpened(true);
                 }}
                 onClose={() => go('home')}
@@ -2271,7 +2252,18 @@ export function PublicSite(props: PublicSiteProps) {
           PAGE 4: SCHEDULE & NOTICES PAGE (PUBLIC BRANA CHRONICLE FOLIO)
          =================================================================== */}
       {currentPage === 'schedule' && (
-        <main className="flex-1">
+        <main className="relative flex-1 overflow-hidden bg-gradient-to-br from-[#0B3266] via-[#2C2117] to-[#24170E]">
+          <img
+            src={ASSETS.studentGateBackdrop}
+            alt="የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት እና ማኅበረ ካህናት ጉባኤ"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/55 via-[#14110E]/45 to-[#14110E]/85"
+          />
+          <div className="relative z-10 w-full">
           {renderBranaBookShell(
             '❖ ምዕራፍ ፬ · መርሐ ግብርና ጉባኤያት ክፍል ❖',
             <div className="p-5 sm:p-7 md:p-8 space-y-6">
@@ -2370,6 +2362,7 @@ export function PublicSite(props: PublicSiteProps) {
               </div>
             </div>
           )}
+          </div>
         </main>
       )}
 
@@ -2377,11 +2370,23 @@ export function PublicSite(props: PublicSiteProps) {
           DEDICATED SPIRITUAL CALENDAR PAGE (#/calendar)
          =================================================================== */}
       {currentPage === 'calendar' && (
-        <main className="flex-1">
-          {renderBranaBookShell(
-            '❖ ምዕራፍ ፭ · የኢ/ኦ/ተ/ቤ/ክ ባሕረ ሐሳብ ❖',
-            <SpiritualCalendarSection compact />
-          )}
+        <main className="relative flex-1 overflow-hidden bg-gradient-to-br from-[#0B3266] via-[#2C2117] to-[#24170E]">
+          <img
+            src={ASSETS.studentGateBackdrop}
+            alt="የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት እና ማኅበረ ካህናት ጉባኤ"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/55 via-[#14110E]/45 to-[#14110E]/85"
+          />
+          <div className="relative z-10 w-full">
+            {renderBranaBookShell(
+              '❖ ምዕራፍ ፭ · የኢ/ኦ/ተ/ቤ/ክ ባሕረ ሐሳብ ❖',
+              <SpiritualCalendarSection compact />
+            )}
+          </div>
         </main>
       )}
 
@@ -2403,11 +2408,23 @@ export function PublicSite(props: PublicSiteProps) {
           PUBLIC CONTACT US PAGE (#/contact)
          =================================================================== */}
       {currentPage === 'contact' && (
-        <main className="flex-1">
-          {renderBranaBookShell(
-            '❖ ያግኙን · የሰንበት ት/ቤቱ ጽ/ቤት ❖',
-            <ContactUsSection />
-          )}
+        <main className="relative flex-1 overflow-hidden bg-gradient-to-br from-[#0B3266] via-[#2C2117] to-[#24170E]">
+          <img
+            src={ASSETS.studentGateBackdrop}
+            alt="የደብረ ታቦር ቅዱስ ሚካኤል ሰንበት ት/ቤት እና ማኅበረ ካህናት ጉባኤ"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-b from-[#071D3D]/55 via-[#14110E]/45 to-[#14110E]/85"
+          />
+          <div className="relative z-10 w-full">
+            {renderBranaBookShell(
+              '❖ ያግኙን · የሰንበት ት/ቤቱ ጽ/ቤት ❖',
+              <ContactUsSection />
+            )}
+          </div>
         </main>
       )}
 
@@ -2439,8 +2456,9 @@ export function PublicSite(props: PublicSiteProps) {
                 <StudentAuthGate
                   embedded
                   initialMode="register"
-                  onAuthenticated={(session) => {
-                    onStudentSignInSuccess(session);
+                  registrationPaymentConfig={registrationPaymentConfig}
+                  onAuthenticated={(session, options) => {
+                    onStudentSignInSuccess(session, options);
                     onNavigate('home');
                     setBookOpened(true);
                   }}
@@ -2738,7 +2756,7 @@ export function PublicSite(props: PublicSiteProps) {
           </div>
 
           <div className="pt-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/75">
-            <p className="text-center sm:text-left">© 2026 {t.footer.rights}</p>
+            <p className="text-center sm:text-left">© {getCurrentEthiopianYear()} ዓ.ም. {t.footer.rights}</p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"

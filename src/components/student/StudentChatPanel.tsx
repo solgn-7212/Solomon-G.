@@ -48,6 +48,13 @@ import {
   StudentDirectoryEntry,
   StudentSession,
 } from '../../types';
+import {
+  formatDateTimePreviewAm,
+  formatEthiopianDayDividerLabel,
+  formatTimeOnlyAm,
+  getTodayIsoDate,
+  isoDateToEthiopian,
+} from '../../utils/ethiopianCalendar';
 import { formatFirestoreUserError } from '../../utils/validation';
 
 interface StudentChatPanelProps {
@@ -86,56 +93,25 @@ function getMessageMs(ts: unknown, id?: string): number {
 function formatMessageTime(ts: unknown, id?: string): string {
   const ms = getMessageMs(ts, id);
   if (!ms) return '';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
+  return formatTimeOnlyAm(ms);
 }
 
 function getDayKey(ms: number): string {
   if (!ms) return '';
   const d = new Date(ms);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+  const eth = isoDateToEthiopian(iso);
+  return eth ? `${eth.year}-${eth.month}-${eth.day}` : getTodayIsoDate();
 }
 
 function formatDayDividerLabel(ms: number): string {
-  if (!ms) return 'ዛሬ';
-  const d = new Date(ms);
-  const now = new Date();
-  const todayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-  const y = new Date(now);
-  y.setDate(now.getDate() - 1);
-  const yesterdayKey = `${y.getFullYear()}-${y.getMonth() + 1}-${y.getDate()}`;
-  const targetKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-  if (targetKey === todayKey) return 'ዛሬ';
-  if (targetKey === yesterdayKey) return 'ትናንት';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    }).format(d);
-  } catch {
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-  }
+  return formatEthiopianDayDividerLabel(ms);
 }
 
 function formatPreviewTime(ms: number): string {
-  if (!ms) return '';
-  const d = new Date(ms);
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return formatDateTimePreviewAm(ms);
 }
 
 export function StudentChatPanel({

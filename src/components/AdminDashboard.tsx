@@ -14,6 +14,7 @@ import {
   GraduationCap,
   Image,
   Inbox,
+  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -52,6 +53,7 @@ import {
   ClassTimetableEntry,
   ContactMessage,
   ContributionCategory,
+  DepartmentAccount,
   DepartmentLock,
   DepartmentMember,
   DeptAccessRequest,
@@ -69,6 +71,8 @@ import {
   PinResetRequest,
   PropertyItem,
   PropertyLoan,
+  RegistrationAccessCode,
+  RegistrationPaymentConfig,
   ResultVisibilityConfig,
   SchoolExpense,
   ServiceRosterEntry,
@@ -85,6 +89,7 @@ import {
   TeacherRecord,
   Teaching,
 } from '../types';
+import { formatIsoToEthiopianAm, isoDateToEthiopian } from '../utils/ethiopianCalendar';
 import { AdminWeeklyAttendanceTrendsChart } from './AdminWeeklyAttendanceTrendsChart';
 import { AdminAttendanceSection } from './admin/AdminAttendanceSection';
 import { AdminContactInboxSection } from './admin/AdminContactInboxSection';
@@ -92,6 +97,7 @@ import {
   AdminContributionsSection,
   FinanceSubTab,
 } from './admin/AdminContributionsSection';
+import { AdminAccessCodesSection } from './admin/AdminAccessCodesSection';
 import { AdminDepartmentsAccessSection } from './admin/AdminDepartmentsAccessSection';
 import { AdminEventsSection } from './admin/AdminEventsSection';
 import { AdminExamSection } from './admin/AdminExamSection';
@@ -124,6 +130,7 @@ export type AdminTab =
   | 'contributions'
   | 'content'
   | 'comms'
+  | 'access_codes'
   | 'admins';
 
 type ContentSubTab =
@@ -182,8 +189,11 @@ interface AdminDashboardProps {
   allExamSubmissions?: ExamSubmission[];
   resultVisibility?: ResultVisibilityConfig | null;
   monthlyDuesConfig?: MonthlyDuesConfig | null;
+  registrationPaymentConfig?: RegistrationPaymentConfig | null;
   admins: AdminRecord[];
   departmentMembers: DepartmentMember[];
+  departmentAccounts?: DepartmentAccount[];
+  accessCodes?: RegistrationAccessCode[];
   departmentLocks?: DepartmentLock[];
   deptAccessRequests?: DeptAccessRequest[];
   studentNotifications?: StudentNotification[];
@@ -233,8 +243,11 @@ export function AdminDashboard({
   allExamSubmissions = [],
   resultVisibility = null,
   monthlyDuesConfig = null,
+  registrationPaymentConfig = null,
   admins,
   departmentMembers,
+  departmentAccounts = [],
+  accessCodes = [],
   departmentLocks = [],
   deptAccessRequests = [],
   studentNotifications = [],
@@ -266,6 +279,8 @@ export function AdminDashboard({
   const isBootstrapped =
     (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const [accessCodeDefaultDept, setAccessCodeDefaultDept] =
+    useState<OfficialDepartment>('education_training');
   const [studentRecordsSubTab, setStudentRecordsSubTab] =
     useState<StudentRecordsSubTab>('directory');
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('contributions');
@@ -424,23 +439,27 @@ export function AdminDashboard({
       studentRegistryStats.archived ??
       studentAccounts.filter((s) => s.status === 'archived').length;
 
-    const monthMap = new Map<string, { month: string; income: number; expense: number }>();
+    const monthMap = new Map<string, { monthKey: string; month: string; income: number; expense: number }>();
     for (const c of contributions) {
-      const m = (c.paidDate || '').slice(0, 7);
-      if (!m) continue;
-      const cur = monthMap.get(m) ?? { month: m, income: 0, expense: 0 };
+      const eth = isoDateToEthiopian(c.paidDate);
+      if (!eth) continue;
+      const key = `${eth.year}-${String(eth.month).padStart(2, '0')}`;
+      const label = `${eth.monthName} ${eth.year}`;
+      const cur = monthMap.get(key) ?? { monthKey: key, month: label, income: 0, expense: 0 };
       cur.income += c.amountEtb || 0;
-      monthMap.set(m, cur);
+      monthMap.set(key, cur);
     }
     for (const ex of expenses) {
-      const m = (ex.expenseDate || '').slice(0, 7);
-      if (!m) continue;
-      const cur = monthMap.get(m) ?? { month: m, income: 0, expense: 0 };
+      const eth = isoDateToEthiopian(ex.expenseDate);
+      if (!eth) continue;
+      const key = `${eth.year}-${String(eth.month).padStart(2, '0')}`;
+      const label = `${eth.monthName} ${eth.year}`;
+      const cur = monthMap.get(key) ?? { monthKey: key, month: label, income: 0, expense: 0 };
       cur.expense += ex.amountEtb || 0;
-      monthMap.set(m, cur);
+      monthMap.set(key, cur);
     }
     const monthlyFinance = Array.from(monthMap.values())
-      .sort((a, b) => a.month.localeCompare(b.month))
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
       .slice(-6);
     const maxFinanceVal = Math.max(
       1,
@@ -723,6 +742,13 @@ export function AdminDashboard({
       group: 'content',
     },
     {
+      id: 'access_codes',
+      label: 'የመግቢያ ኮዶች',
+      icon: <KeyRound className="w-4 h-4" />,
+      count: accessCodes.filter((c) => c.status === 'active' && c.usedCount < c.maxUses).length,
+      group: 'system',
+    },
+    {
       id: 'admins',
       label: 'ክፍላት እና መዳረሻ',
       icon: <Shield className="w-4 h-4" />,
@@ -752,8 +778,8 @@ export function AdminDashboard({
         {/* Streamlined Pro Left Sidebar */}
         <aside className="w-full lg:w-64 shrink-0 bg-[#FAF7F0] border-b lg:border-b-0 lg:border-r border-[#DFCFAF] flex flex-col">
           <div className="px-4 py-3 bg-[#143A6B] text-white flex items-center gap-3 border-b border-[#0E2B52] shrink-0">
-            <span className="w-9 h-9 rounded-lg bg-[#FAF7F0] border border-[#C9973E]/80 flex items-center justify-center shrink-0">
-              <EthiopianCrossMark className="w-5 h-5" />
+            <span className="w-10 h-10 rounded-full bg-[#FAF7F0] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+              <EthiopianCrossMark className="w-full h-full border-0" />
             </span>
             <div className="min-w-0">
               <p className="text-sm font-bold font-editorial truncate leading-tight">
@@ -1168,25 +1194,25 @@ export function AdminDashboard({
                                 Math.round((m.expense / overviewMetrics.maxFinanceVal) * 100)
                               );
                               return (
-                                <div
-                                  key={m.month}
-                                  className="bg-[#FAF7F0] border border-[#DFCFAF]/70 rounded-lg p-2.5 flex flex-col items-center gap-1.5"
-                                >
-                                  <div className="h-24 w-full flex items-end justify-center gap-1.5">
-                                    <div
-                                      title={`ገቢ: ${m.income.toLocaleString()} ብር`}
-                                      className="w-4 bg-emerald-600 rounded-t transition-all"
-                                      style={{ height: `${incH}%` }}
-                                    />
-                                    <div
-                                      title={`ወጪ: ${m.expense.toLocaleString()} ብር`}
-                                      className="w-4 bg-[#8B1E1E] rounded-t transition-all"
-                                      style={{ height: `${expH}%` }}
-                                    />
-                                  </div>
-                                  <p className="text-[11px] font-mono font-bold text-[#143A6B]">
-                                    {m.month}
-                                  </p>
+                                  <div
+                                    key={m.monthKey}
+                                    className="bg-[#FAF7F0] border border-[#DFCFAF]/70 rounded-lg p-2.5 flex flex-col items-center gap-1.5"
+                                  >
+                                    <div className="h-24 w-full flex items-end justify-center gap-1.5">
+                                      <div
+                                        title={`ገቢ: ${m.income.toLocaleString()} ብር`}
+                                        className="w-4 bg-emerald-600 rounded-t transition-all"
+                                        style={{ height: `${incH}%` }}
+                                      />
+                                      <div
+                                        title={`ወጪ: ${m.expense.toLocaleString()} ብር`}
+                                        className="w-4 bg-[#8B1E1E] rounded-t transition-all"
+                                        style={{ height: `${expH}%` }}
+                                      />
+                                    </div>
+                                    <p className="text-[11px] font-bold text-[#143A6B] text-center">
+                                      {m.month}
+                                    </p>
                                   <p className="text-[10px] font-mono tabular-nums text-[#52473A] text-center leading-tight">
                                     <span className="text-emerald-700">
                                       +{m.income.toLocaleString()}
@@ -1431,7 +1457,7 @@ export function AdminDashboard({
                                   <span className="mx-1.5">·</span>
                                   <span>{CONTRIB_CATEGORY_SHORT[c.category]}</span>
                                   <span className="mx-1.5">·</span>
-                                  <span className="font-mono">{c.paidDate}</span>
+                                  <span>{formatIsoToEthiopianAm(c.paidDate)}</span>
                                 </p>
                               </div>
                               <span className="text-sm font-bold font-mono tabular-nums text-emerald-700 whitespace-nowrap shrink-0">
@@ -1664,6 +1690,7 @@ export function AdminDashboard({
                     studentDelegates={studentDelegates}
                     pinResetRequests={pinResetRequests}
                     registryStats={studentRegistryStats}
+                    registrationPaymentConfig={registrationPaymentConfig}
                     subTab={studentRecordsSubTab}
                     onSubTabChange={(nextSubTab) => {
                       clearFeedback();
@@ -2211,7 +2238,26 @@ export function AdminDashboard({
                 </div>
               )}
 
-              {/* 8. SYSTEM: 7-DEPARTMENT ISOLATION & ACCESS */}
+              {/* 8. SYSTEM: FREE ACCESS CODE GENERATOR */}
+              {effectiveActiveTab === 'access_codes' && (
+                <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
+                  <AdminAccessCodesSection
+                    user={user}
+                    accessCodes={accessCodes}
+                    defaultDepartment={accessCodeDefaultDept}
+                    onNotice={(msg) => {
+                      setActionError(null);
+                      setActionNotice(msg);
+                    }}
+                    onError={(msg) => {
+                      setActionNotice(null);
+                      setActionError(msg);
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* 9. SYSTEM: 7-DEPARTMENT ISOLATION & ACCESS */}
               {effectiveActiveTab === 'admins' && (
                 <div className="bg-white border border-[#DFCFAF] rounded-xl p-4 sm:p-6">
                   <AdminDepartmentsAccessSection
@@ -2219,9 +2265,15 @@ export function AdminDashboard({
                     user={user}
                     admins={admins}
                     departmentMembers={departmentMembers}
+                    departmentAccounts={departmentAccounts}
+                    accessCodes={accessCodes}
                     departmentLocks={departmentLocks}
                     deptAccessRequests={deptAccessRequests}
                     onOpenDeptPortal={onOpenDeptPortal}
+                    onGoToAccessCodes={(dept) => {
+                      if (dept) setAccessCodeDefaultDept(dept);
+                      selectTab('access_codes');
+                    }}
                     onNotice={(msg) => {
                       setActionError(null);
                       setActionNotice(msg);

@@ -9,7 +9,7 @@ service cloud.firestore {
 
     // --- Global Helpers ---
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
     }
 
     function incoming() {
@@ -28,20 +28,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdminEmail() {
+      return 'email' in request.auth.token &&
+        request.auth.token.email.lower() == 'solgn721@gmail.com';
+    }
+
     // Single Sunday School Admin who oversees the entire Sunday School and all 7 departments
     function isBootstrappedAdmin() {
-      return isEmailVerified() &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() == 'solgn721@gmail.com';
+      return isEmailVerified() && isAdminEmail();
     }
 
     function isAnyActiveAdmin() {
       return isBootstrappedAdmin();
-    }
-
-    function isAdmin() {
-      return isAnyActiveAdmin();
     }
 
     function isOfficialDept(dept) {
@@ -56,24 +54,35 @@ service cloud.firestore {
       ];
     }
 
+    function isDeptMemberPath(dept) {
+      return exists(/databases/$(database)/documents/departmentMembers/$(dept + '_' + request.auth.uid));
+    }
+
+    function isDeptMemberOnly(dept) {
+      return isEmailVerified() && isDeptMemberPath(dept);
+    }
+
     // Strict Department Staff Access: Active Admin or explicitly assigned staff of THIS exact department
     function isDeptStaff(dept) {
-      return isAnyActiveAdmin() || (
-        isEmailVerified() &&
-        isOfficialDept(dept) &&
-        exists(/databases/$(database)/documents/departmentMembers/$(dept + '_' + request.auth.uid))
-      );
+      return isEmailVerified() && (isAdminEmail() || isDeptMemberPath(dept));
+    }
+
+    function isTeacherDocActive() {
+      return exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isTeacherProfileOnly() {
+      return isEmailVerified() && isTeacherDocActive();
     }
 
     // Active Teacher Access: Active Admin, Education & Training Dept staff, or active verified teacher in /teachers/{uid}
     function isTeacher() {
-      return isAnyActiveAdmin() ||
-        isDeptStaff('education_training') ||
-        (
-          isEmailVerified() &&
-          exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.status == 'active'
-        );
+      return isEmailVerified() && (
+        isAdminEmail() ||
+        isDeptMemberPath('education_training') ||
+        isTeacherDocActive()
+      );
     }
 
     function isApprovedPhoneTeacher(uid) {
@@ -87,7 +96,7 @@ service cloud.firestore {
       return emails is list &&
         emails.size() >= 1 &&
         emails[0] is string &&
-        emails[0].matches('^tea_[0-9]{9,15}@dtkm\\.local$') &&
+        emails[0].endsWith('@dtkm.local') &&
         isApprovedPhoneTeacher(emails[0].split('@')[0]);
     }
 
@@ -96,6 +105,33 @@ service cloud.firestore {
         uid.matches('^stu_[0-9]{9,15}$') &&
         exists(/databases/$(database)/documents/studentAccounts/$(uid)) &&
         get(/databases/$(database)/documents/studentAccounts/$(uid)).data.status == 'approved';
+    }
+
+    function isValidUsernameLower(val) {
+      return val is string && val.matches('^[a-z0-9_\\-]{3,32}$');
+    }
+
+    function isApprovedDeptCodeAccount(uid, dept) {
+      return uid is string &&
+        uid.matches('^dep_' + dept + '__[a-z0-9_\\-]{3,32}$') &&
+        exists(/databases/$(database)/documents/departmentAccounts/$(uid)) &&
+        get(/databases/$(database)/documents/departmentAccounts/$(uid)).data.status == 'approved';
+    }
+
+    function isApprovedDeptCodeAccountIn(uid, depts) {
+      return uid is string &&
+        uid.matches('^dep_[a-z_]+__[a-z0-9_\\-]{3,32}$') &&
+        exists(/databases/$(database)/documents/departmentAccounts/$(uid)) &&
+        get(/databases/$(database)/documents/departmentAccounts/$(uid)).data.status == 'approved' &&
+        get(/databases/$(database)/documents/departmentAccounts/$(uid)).data.department in depts;
+    }
+
+    function hasApprovedDeptCodeStaffEmail(emails, dept) {
+      return emails is list &&
+        emails.size() >= 1 &&
+        emails[0] is string &&
+        emails[0].endsWith('@dtkm.local') &&
+        isApprovedDeptCodeAccount(emails[0].split('@')[0], dept);
     }
 
     function isActiveClassDelegate(studentUid, classLevel) {
@@ -108,13 +144,9 @@ service cloud.firestore {
         get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.classLevel == classLevel;
     }
 
-    function delegateCan(studentUid, classLevel, perm) {
-      return isActiveClassDelegate(studentUid, classLevel) && (
-        (perm == 'attendance' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canTakeAttendance == true) ||
-        (perm == 'excuses' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canReviewExcuses == true) ||
-        (perm == 'alerts' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canSendClassAlerts == true) ||
-        (perm == 'reports' && get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data.canLogClassReport == true)
-      );
+    function delegateCan(studentUid, classLevel, fieldName) {
+      return isActiveClassDelegate(studentUid, classLevel) &&
+        get(/databases/$(database)/documents/studentDelegates/$(studentUid)).data[fieldName] == true;
     }
 
     function isValidClassLevel(level) {
@@ -130,14 +162,11 @@ service cloud.firestore {
     }
 
     function isValidAnnualSubject(subject) {
-      return subject is string &&
-        subject.size() >= 2 &&
-        subject.size() <= 64 &&
-        subject.matches('^[a-zA-Z0-9_\\-]+$');
+      return subject is string && subject.matches('^[a-zA-Z0-9_\\-]{2,64}$');
     }
 
     function isValidScore100(val) {
-      return (val is int || val is float) && val >= 0 && val <= 100;
+      return val is number && val >= 0 && val <= 100;
     }
 
     // --- Validation Blueprints ---
@@ -163,12 +192,12 @@ service cloud.firestore {
         data.category in ['doctrine', 'scripture', 'history', 'christian_life'] &&
         (!('classLevel' in data) || data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
         (!('subject' in data) || isValidAnnualSubject(data.subject)) &&
-        (!('lessonOrder' in data) || ((data.lessonOrder is int || data.lessonOrder is float) && data.lessonOrder >= 1 && data.lessonOrder <= 999)) &&
+        (!('lessonOrder' in data) || (data.lessonOrder is number && data.lessonOrder >= 1 && data.lessonOrder <= 999)) &&
         (!('status' in data) || data.status in ['draft', 'published']) &&
         (!('linkedDocumentId' in data) || (data.linkedDocumentId is string && data.linkedDocumentId.size() <= 128 && (data.linkedDocumentId == '' || isValidId(data.linkedDocumentId)))) &&
         (!('linkedExamId' in data) || (data.linkedExamId is string && data.linkedExamId.size() <= 128 && (data.linkedExamId == '' || isValidId(data.linkedExamId)))) &&
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100 &&
-        (data.readingMinutes is int || data.readingMinutes is float) &&
+        data.readingMinutes is number &&
         data.readingMinutes >= 1 && data.readingMinutes <= 180 &&
         data.publishedDate is string && data.publishedDate.size() >= 4 && data.publishedDate.size() <= 32 &&
         data.featured is bool &&
@@ -318,7 +347,7 @@ service cloud.firestore {
         data.status in ['planned', 'active', 'completed', 'archived'] &&
         data.dateLabel is string && data.dateLabel.size() >= 2 && data.dateLabel.size() <= 40 &&
         data.metricLabel is string && data.metricLabel.size() <= 120 &&
-        (data.amount is int || data.amount is float) &&
+        (data.amount is number) &&
         data.amount >= 0 && data.amount <= 100000000 &&
         data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 100 &&
         data.authorizedEmails is list &&
@@ -346,7 +375,7 @@ service cloud.firestore {
         data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
         isValidAnnualSubject(data.subject) &&
         (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
-        (data.durationMinutes is int || data.durationMinutes is float) &&
+        data.durationMinutes is number &&
         data.durationMinutes >= 5 && data.durationMinutes <= 180 &&
         (!('scheduledStartAt' in data) || (data.scheduledStartAt is string && data.scheduledStartAt.size() <= 40)) &&
         data.status in ['draft', 'published', 'closed'] &&
@@ -363,7 +392,7 @@ service cloud.firestore {
         data.questions[0].options.size() <= 5 &&
         data.questions[0].options[0] is string &&
         data.questions[0].options[0].size() <= 240 &&
-        (data.totalPoints is int || data.totalPoints is float) &&
+        data.totalPoints is number &&
         data.totalPoints >= 1 && data.totalPoints <= 4000 &&
         data.staffEmails is list &&
         data.staffEmails.size() >= 1 &&
@@ -400,9 +429,9 @@ service cloud.firestore {
         data.answers.size() >= 1 &&
         data.answers.size() <= 40 &&
         data.answers[0] is int &&
-        (data.rawScore is int || data.rawScore is float) &&
+        data.rawScore is number &&
         data.rawScore >= 0 && data.rawScore <= 4000 &&
-        (data.totalPoints is int || data.totalPoints is float) &&
+        data.totalPoints is number &&
         data.totalPoints >= 1 && data.totalPoints <= 4000 &&
         isValidScore100(data.scoreOutOf100) &&
         data.status in ['submitted', 'graded'] &&
@@ -440,7 +469,7 @@ service cloud.firestore {
         data.scores.keys().size() >= 1 &&
         data.scores.keys().size() <= 20 &&
         (!('componentScores' in data) || (data.componentScores is map && data.componentScores.keys().size() <= 20)) &&
-        (data.totalScore is int || data.totalScore is float) &&
+        data.totalScore is number &&
         data.totalScore >= 0 && data.totalScore <= 2000 &&
         isValidScore100(data.averageOutOf100) &&
         data.remarks is string && data.remarks.size() <= 500 &&
@@ -468,13 +497,8 @@ service cloud.firestore {
           'educationLevel', 'schoolName', 'employmentStatus', 'profession',
           'talents', 'oathAccepted', 'oathSignature'
         ]) &&
-        (!('birthDay' in p) || (p.birthDay is int && p.birthDay >= 0 && p.birthDay <= 30)) &&
-        (!('birthYear' in p) || (p.birthYear is int && p.birthYear >= 0 && p.birthYear <= 2100)) &&
         (!('photoDataUrl' in p) || (p.photoDataUrl is string && p.photoDataUrl.size() <= 70000)) &&
-        (!('email' in p) || (p.email is string && p.email.size() <= 160)) &&
-        (!('hasTransferLetter' in p) || p.hasTransferLetter is bool) &&
-        (!('talents' in p) || (p.talents is string && p.talents.size() <= 400)) &&
-        p.oathAccepted is bool && p.oathAccepted == true &&
+        p.oathAccepted == true &&
         p.oathSignature is string && p.oathSignature.size() >= 2 && p.oathSignature.size() <= 120;
     }
 
@@ -485,36 +509,33 @@ service cloud.firestore {
           'notes', 'status', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'phoneKey', 'phone', 'username', 'usernameLower', 'accessCodeId',
+          'passwordSalt', 'passwordHash',
           'firstName', 'fatherName', 'grandfatherName',
           'fullName', 'baptismalName', 'gender', 'age', 'ageGroup', 'studyMode', 'department',
-          'notes', 'profile', 'status', 'rejectionReason',
+          'notes', 'profile',
+          'registrationTxId', 'registrationTxKey', 'registrationPaymentChannel', 'registrationFeeEtb',
+          'status', 'rejectionReason',
           'firstLoginAtMs', 'lastLoginAtMs', 'lastActiveAtMs', 'totalActiveSeconds', 'loginCount',
           'createdAt', 'updatedAt'
         ]) &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phoneKey is string && data.phoneKey.matches('^[0-9]{9,15}$') &&
         data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        (!('usernameLower' in data) || isValidUsernameLower(data.usernameLower)) &&
         data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
         data.passwordHash is string && data.passwordHash.size() == 64 &&
-        (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 40)) &&
-        (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 40)) &&
-        (!('grandfatherName' in data) || (data.grandfatherName is string && data.grandfatherName.size() <= 40)) &&
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
         data.baptismalName is string && data.baptismalName.size() <= 100 &&
         (!('gender' in data) || data.gender in ['male', 'female']) &&
-        (!('age' in data) || ((data.age is int || data.age is float) && data.age >= 4 && data.age <= 120)) &&
+        (!('age' in data) || (data.age is number && data.age >= 4 && data.age <= 120)) &&
         isValidClassLevel(data.ageGroup) &&
-        (!('studyMode' in data) || data.studyMode in ['regular', 'distance']) &&
         (isOfficialDept(data.department) || data.department == 'general') &&
         data.notes is string && data.notes.size() <= 1000 &&
         (!('profile' in data) || isValidStudentProfile(data.profile)) &&
+        (!('registrationTxKey' in data) || (data.registrationTxKey is string && data.registrationTxKey.matches('^[A-Z0-9]{4,64}$'))) &&
+        (!('registrationFeeEtb' in data) || (data.registrationFeeEtb is number && data.registrationFeeEtb >= 0 && data.registrationFeeEtb <= 100000)) &&
         data.status in ['pending', 'reviewed', 'approved', 'rejected', 'archived'] &&
         (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
-        (!('firstLoginAtMs' in data) || ((data.firstLoginAtMs is int || data.firstLoginAtMs is float) && data.firstLoginAtMs >= 0)) &&
-        (!('lastLoginAtMs' in data) || ((data.lastLoginAtMs is int || data.lastLoginAtMs is float) && data.lastLoginAtMs >= 0)) &&
-        (!('lastActiveAtMs' in data) || ((data.lastActiveAtMs is int || data.lastActiveAtMs is float) && data.lastActiveAtMs >= 0)) &&
-        (!('totalActiveSeconds' in data) || ((data.totalActiveSeconds is int || data.totalActiveSeconds is float) && data.totalActiveSeconds >= 0 && data.totalActiveSeconds <= 1000000000)) &&
-        (!('loginCount' in data) || ((data.loginCount is int || data.loginCount is float) && data.loginCount >= 0 && data.loginCount <= 10000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -589,8 +610,8 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         isOfficialDept(data.department) &&
-        data.sessionDate is string && data.sessionDate.size() == 10 && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
-        data.sessionMonth is string && data.sessionMonth.size() == 7 && data.sessionMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.sessionDate is string && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.sessionMonth is string && data.sessionMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
         data.sessionTitle is string && data.sessionTitle.size() >= 2 && data.sessionTitle.size() <= 160 &&
         isValidId(data.studentUid) &&
         data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
@@ -702,7 +723,7 @@ service cloud.firestore {
         (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
         data.publishedYear is string && data.publishedYear.size() >= 2 && data.publishedYear.size() <= 32 &&
-        (data.pageCount is int || data.pageCount is float) &&
+        data.pageCount is number &&
         data.pageCount >= 1 && data.pageCount <= 500 &&
         data.sourceLabel is string && data.sourceLabel.size() <= 160 &&
         (!('pdfUrl' in data) || (data.pdfUrl is string && data.pdfUrl.size() <= 500 && (data.pdfUrl == '' || data.pdfUrl.matches('^https://.*')))) &&
@@ -768,7 +789,7 @@ service cloud.firestore {
         (data.classLevel == 'all' || isValidClassLevel(data.classLevel)) &&
         data.subjectLabel is string && data.subjectLabel.size() >= 2 && data.subjectLabel.size() <= 100 &&
         data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 32 &&
-        (data.maxScore is int || data.maxScore is float) && data.maxScore >= 1 && data.maxScore <= 100 &&
+        data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 100 &&
         data.status in ['open', 'closed'] &&
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
         isValidId(data.authorId) &&
@@ -790,9 +811,9 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.enabled is bool &&
-        (data.releasedAtMs is int || data.releasedAtMs is float) && data.releasedAtMs >= 0 &&
-        (data.expiresAtMs is int || data.expiresAtMs is float) && data.expiresAtMs >= 0 &&
-        (data.durationDays is int || data.durationDays is float) && data.durationDays >= 1 && data.durationDays <= 30 &&
+        data.releasedAtMs is number && data.releasedAtMs >= 0 &&
+        data.expiresAtMs is number && data.expiresAtMs >= 0 &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 30 &&
         data.requireCompleteOutOf100 is bool &&
         (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
         isValidId(data.releasedByUid) &&
@@ -823,7 +844,7 @@ service cloud.firestore {
         isValidClassLevel(data.classLevel) &&
         data.responseText is string && data.responseText.size() <= 4000 &&
         isValidScore100(data.score) &&
-        (data.maxScore is int || data.maxScore is float) && data.maxScore >= 1 && data.maxScore <= 100 &&
+        data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 100 &&
         data.score <= data.maxScore &&
         data.status in ['submitted', 'graded'] &&
         data.teacherFeedback is string && data.teacherFeedback.size() <= 1000 &&
@@ -854,7 +875,7 @@ service cloud.firestore {
         isValidClassLevel(data.classLevel) &&
         data.category in ['monthly_dues', 'charity_offering', 'feast_contribution', 'building_support', 'other'] &&
         data.monthLabel is string && data.monthLabel.size() >= 2 && data.monthLabel.size() <= 40 &&
-        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.amountEtb is number && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
         data.paymentMethod in ['cash', 'telebirr', 'bank_transfer', 'other'] &&
         data.paidDate is string && data.paidDate.size() >= 4 && data.paidDate.size() <= 32 &&
         data.notes is string && data.notes.size() <= 400 &&
@@ -883,7 +904,7 @@ service cloud.firestore {
           'teaching_materials', 'feast_gubae', 'charity_aid',
           'mezmur_equipment', 'maintenance_utility', 'other'
         ] &&
-        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.amountEtb is number && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
         data.paymentMethod in ['cash', 'telebirr', 'bank_transfer', 'other'] &&
         data.expenseDate is string && data.expenseDate.size() >= 4 && data.expenseDate.size() <= 32 &&
         data.notes is string && data.notes.size() <= 400 &&
@@ -929,7 +950,6 @@ service cloud.firestore {
       return classes is list &&
         classes.size() >= 1 &&
         classes.size() <= 4 &&
-        classes[0] is string &&
         classes.hasOnly(['kedamay', 'kaelay', 'salsay', 'rabay']);
     }
 
@@ -999,30 +1019,26 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'phoneKey', 'phone', 'username', 'usernameLower', 'accessCodeId',
+          'passwordSalt', 'passwordHash',
           'firstName', 'fatherName', 'grandfatherName', 'fullName',
           'baptismalName', 'gender', 'age', 'educationLevel', 'specialization',
           'experienceYears', 'previousServiceChurch', 'email', 'address',
           'assignedClasses', 'assignedSubjects', 'notes', 'status',
           'rejectionReason', 'createdAt', 'updatedAt'
         ]) &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phoneKey is string && data.phoneKey.matches('^[0-9]{9,15}$') &&
         data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        (!('usernameLower' in data) || isValidUsernameLower(data.usernameLower)) &&
         data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
         data.passwordHash is string && data.passwordHash.size() == 64 &&
         data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 40 &&
         data.fatherName is string && data.fatherName.size() >= 1 && data.fatherName.size() <= 40 &&
-        data.grandfatherName is string && data.grandfatherName.size() <= 40 &&
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
-        data.baptismalName is string && data.baptismalName.size() <= 100 &&
         data.gender in ['male', 'female'] &&
-        (data.age is int || data.age is float) && data.age >= 15 && data.age <= 100 &&
-        data.educationLevel is string && data.educationLevel.size() <= 120 &&
+        data.age is number && data.age >= 15 && data.age <= 100 &&
         data.specialization is string && data.specialization.size() >= 2 && data.specialization.size() <= 160 &&
-        (data.experienceYears is int || data.experienceYears is float) && data.experienceYears >= 0 && data.experienceYears <= 80 &&
-        data.previousServiceChurch is string && data.previousServiceChurch.size() <= 160 &&
-        data.email is string && data.email.size() <= 160 &&
-        data.address is string && data.address.size() <= 160 &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 80 &&
         isValidTeacherClasses(data.assignedClasses) &&
         isValidTeacherSubjects(data.assignedSubjects) &&
         data.notes is string && data.notes.size() <= 600 &&
@@ -1042,7 +1058,7 @@ service cloud.firestore {
           'note', 'status', 'resolvedByUid', 'adminNote', 'createdAt', 'updatedAt'
         ]) &&
         data.accountRole in ['student', 'teacher'] &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phoneKey is string && data.phoneKey.matches('^[0-9]{9,15}$') &&
         data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
         data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 120 &&
         data.note is string && data.note.size() <= 400 &&
@@ -1096,7 +1112,7 @@ service cloud.firestore {
         data.baptismalName is string && data.baptismalName.size() <= 100 &&
         data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
         data.studyMode in ['regular', 'distance'] &&
-        data.absenceDate is string && data.absenceDate.size() == 10 && data.absenceDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.absenceDate is string && data.absenceDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
         data.reasonCategory in ['illness', 'family', 'school_exam', 'travel', 'other'] &&
         data.reasonText is string && data.reasonText.size() >= 4 && data.reasonText.size() <= 600 &&
@@ -1120,7 +1136,7 @@ service cloud.firestore {
           'assignedNames', 'notes', 'authorId', 'authorName',
           'createdAt', 'updatedAt'
         ]) &&
-        data.dutyDate is string && data.dutyDate.size() == 10 && data.dutyDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dutyDate is string && data.dutyDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
         data.classLevel in ['all', 'kedamay', 'kaelay', 'salsay', 'rabay'] &&
         data.dutyRole in ['mezmur_choir', 'scripture_reader', 'hospitality', 'prayer_lead', 'cleanup_setup', 'other'] &&
@@ -1177,8 +1193,8 @@ service cloud.firestore {
         data.borrowerName is string && data.borrowerName.size() >= 2 && data.borrowerName.size() <= 120 &&
         data.borrowerPhone is string && data.borrowerPhone.size() <= 24 &&
         data.borrowerUid is string && data.borrowerUid.size() <= 128 &&
-        data.borrowDate is string && data.borrowDate.size() == 10 && data.borrowDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
-        data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.borrowDate is string && data.borrowDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dueDate is string && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.returnDate is string && data.returnDate.size() <= 16 &&
         data.status in ['borrowed', 'returned', 'lost'] &&
         data.returnCondition is string && data.returnCondition.size() <= 160 &&
@@ -1231,7 +1247,7 @@ service cloud.firestore {
           'attendanceFlag', 'notes', 'delegateUid', 'delegateName', 'status',
           'reviewedByUid', 'reviewedByName', 'staffEmails', 'createdAt', 'updatedAt'
         ]) &&
-        data.sessionDate is string && data.sessionDate.size() == 10 && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.sessionDate is string && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.dayType in ['saturday', 'sunday', 'distance_sunday'] &&
         data.classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
         data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120 &&
@@ -1327,7 +1343,7 @@ service cloud.firestore {
         item.keys().hasOnly(['id', 'labelAm', 'maxPoints']) &&
         isValidId(item.id) &&
         item.labelAm is string && item.labelAm.size() >= 1 && item.labelAm.size() <= 80 &&
-        (item.maxPoints is int || item.maxPoints is float) &&
+        item.maxPoints is number &&
         item.maxPoints >= 1 && item.maxPoints <= 100;
     }
 
@@ -1357,7 +1373,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'txKey', 'submissionId', 'status', 'academicYear', 'createdAt', 'updatedAt'
         ]) &&
-        data.txKey is string && data.txKey.size() >= 4 && data.txKey.size() <= 64 && data.txKey.matches('^[A-Z0-9]+$') &&
+        data.txKey is string && data.txKey.matches('^[A-Z0-9]{4,64}$') &&
         isValidId(data.submissionId) &&
         data.status in ['pending', 'approved'] &&
         data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
@@ -1382,10 +1398,10 @@ service cloud.firestore {
         ]) &&
         data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 32 &&
         data.monthLabelAm is string && data.monthLabelAm.size() >= 2 && data.monthLabelAm.size() <= 48 &&
-        (data.amountEtb is int || data.amountEtb is float) && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
+        data.amountEtb is number && data.amountEtb > 0 && data.amountEtb <= 1000000 &&
         data.paymentChannel in ['telebirr', 'cbe_bank', 'cbe_birr', 'abyssinia_bank', 'other'] &&
         data.transactionId is string && data.transactionId.size() >= 4 && data.transactionId.size() <= 64 &&
-        data.txKey is string && data.txKey.size() >= 4 && data.txKey.size() <= 64 && data.txKey.matches('^[A-Z0-9]+$') &&
+        data.txKey is string && data.txKey.matches('^[A-Z0-9]{4,64}$') &&
         data.screenshotDataUrl is string && data.screenshotDataUrl.size() >= 30 && data.screenshotDataUrl.size() <= 160000 &&
         data.screenshotDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
         data.studentNote is string && data.studentNote.size() <= 300 &&
@@ -1440,8 +1456,8 @@ service cloud.firestore {
         data.lastMessageText is string && data.lastMessageText.size() <= 180 &&
         data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 64 &&
         data.lastMessageSenderName is string && data.lastMessageSenderName.size() <= 120 &&
-        (data.lastMessageAtMs is int || data.lastMessageAtMs is float) && data.lastMessageAtMs >= 0 &&
-        (data.messageCount is int || data.messageCount is float) && data.messageCount >= 0 && data.messageCount <= 1000000 &&
+        (data.lastMessageAtMs is number && data.lastMessageAtMs >= 0) &&
+        (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 1000000) &&
         (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128)) &&
         (!('pinnedMessageText' in data) || (data.pinnedMessageText is string && data.pinnedMessageText.size() <= 200)) &&
         (!('pinnedMessageSenderName' in data) || (data.pinnedMessageSenderName is string && data.pinnedMessageSenderName.size() <= 120)) &&
@@ -1476,7 +1492,7 @@ service cloud.firestore {
         data.replyToSenderName is string && data.replyToSenderName.size() <= 120 &&
         data.replyToSnippet is string && data.replyToSnippet.size() <= 160 &&
         (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 120)) &&
-        (!('editedAtMs' in data) || ((data.editedAtMs is int || data.editedAtMs is float) && data.editedAtMs >= 0)) &&
+        (!('editedAtMs' in data) || (data.editedAtMs is number && data.editedAtMs >= 0)) &&
         (!('reactions' in data) || (data.reactions is map && data.reactions.keys().size() <= 10)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1489,12 +1505,16 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'phoneKey', 'phone', 'passwordSalt', 'passwordHash',
+          'phoneKey', 'phone', 'username', 'usernameLower', 'accessCodeId',
+          'passwordSalt', 'passwordHash',
           'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids',
           'status', 'lastLoginAtMs', 'createdAt', 'updatedAt'
         ]) &&
-        data.phoneKey is string && data.phoneKey.size() >= 9 && data.phoneKey.size() <= 15 && data.phoneKey.matches('^[0-9]+$') &&
+        data.phoneKey is string && data.phoneKey.matches('^[0-9]{9,15}$') &&
         data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 24 &&
+        (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 32)) &&
+        (!('usernameLower' in data) || isValidUsernameLower(data.usernameLower)) &&
+        (!('accessCodeId' in data) || (data.accessCodeId is string && data.accessCodeId.size() <= 64)) &&
         data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
         data.passwordHash is string && data.passwordHash.size() == 64 &&
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
@@ -1507,7 +1527,7 @@ service cloud.firestore {
         data.linkedStudentUids[0] is string &&
         data.linkedStudentUids[0].matches('^stu_[0-9]{9,15}$') &&
         data.status in ['active', 'suspended'] &&
-        (!('lastLoginAtMs' in data) || ((data.lastLoginAtMs is int || data.lastLoginAtMs is float) && data.lastLoginAtMs >= 0)) &&
+        (!('lastLoginAtMs' in data) || (data.lastLoginAtMs is number && data.lastLoginAtMs >= 0)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1536,7 +1556,7 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
         data.message is string && data.message.size() >= 3 && data.message.size() <= 2500 &&
         data.isReadByParent is bool &&
-        (data.parentReadAtMs is int || data.parentReadAtMs is float) && data.parentReadAtMs >= 0 &&
+        data.parentReadAtMs is number && data.parentReadAtMs >= 0 &&
         isValidStaffEmailList(data.staffEmails) &&
         data.staffEmails.size() >= 1 &&
         data.createdAt is timestamp &&
@@ -1552,9 +1572,9 @@ service cloud.firestore {
           'monthlyAmountEtb', 'dueDayOfMonth', 'reminderDaysBefore', 'note',
           'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
         ]) &&
-        (data.monthlyAmountEtb is int || data.monthlyAmountEtb is float) && data.monthlyAmountEtb >= 1 && data.monthlyAmountEtb <= 100000 &&
-        (data.dueDayOfMonth is int || data.dueDayOfMonth is float) && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 30 &&
-        (data.reminderDaysBefore is int || data.reminderDaysBefore is float) && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 15 &&
+        data.monthlyAmountEtb is number && data.monthlyAmountEtb >= 1 && data.monthlyAmountEtb <= 100000 &&
+        data.dueDayOfMonth is number && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 30 &&
+        data.reminderDaysBefore is number && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 15 &&
         (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
         isValidId(data.updatedByUid) &&
         data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120 &&
@@ -1562,89 +1582,210 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidRegistrationPaymentSetting(data) {
+      return data.keys().hasAll([
+          'bankOrChannelName', 'accountNumber', 'accountHolderName',
+          'feeAmountEtb', 'isEnabled', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bankOrChannelName', 'accountNumber', 'accountHolderName',
+          'secondaryChannelName', 'secondaryAccountNumber',
+          'feeAmountEtb', 'note', 'isEnabled',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.bankOrChannelName is string && data.bankOrChannelName.size() >= 2 && data.bankOrChannelName.size() <= 80 &&
+        data.accountNumber is string && data.accountNumber.size() >= 3 && data.accountNumber.size() <= 64 &&
+        data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 120 &&
+        data.feeAmountEtb is number && data.feeAmountEtb >= 0 && data.feeAmountEtb <= 100000 &&
+        data.isEnabled is bool &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegistrationTxLock(data) {
+      return data.keys().hasAll([
+          'txKey', 'accountId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'txKey', 'accountId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.txKey is string && data.txKey.matches('^[A-Z0-9]{4,64}$') &&
+        isValidId(data.accountId) &&
+        data.accountId.matches('^stu_[0-9]{9,15}$') &&
+        data.status in ['pending', 'approved'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegistrationAccessCode(data) {
+      return data.keys().hasAll([
+          'role', 'department', 'codeDisplay', 'codeHash', 'label',
+          'maxUses', 'usedCount', 'autoApprove', 'status',
+          'createdByUid', 'lastUsedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'role', 'department', 'codeDisplay', 'codeHash', 'label',
+          'maxUses', 'usedCount', 'autoApprove', 'status',
+          'createdByUid', 'lastUsedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.role in ['department', 'teacher', 'student', 'parent'] &&
+        ((data.role == 'department' && isOfficialDept(data.department)) || (data.role != 'department' && data.department == '')) &&
+        data.codeDisplay is string && data.codeDisplay.size() >= 4 && data.codeDisplay.size() <= 48 &&
+        data.codeHash is string && data.codeHash.size() == 64 &&
+        data.label is string && data.label.size() <= 120 &&
+        data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 5000 &&
+        data.usedCount is number && data.usedCount >= 0 && data.usedCount <= data.maxUses &&
+        data.autoApprove is bool &&
+        data.status in ['active', 'revoked', 'exhausted'] &&
+        isValidId(data.createdByUid) &&
+        data.lastUsedByUid is string && data.lastUsedByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDepartmentAccount(data) {
+      return data.keys().hasAll([
+          'department', 'username', 'usernameLower', 'fullName', 'roleTitle',
+          'phone', 'virtualEmail', 'passwordSalt', 'passwordHash',
+          'accessCodeId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'department', 'username', 'usernameLower', 'fullName', 'roleTitle',
+          'phone', 'virtualEmail', 'passwordSalt', 'passwordHash',
+          'accessCodeId', 'status', 'lastLoginAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isOfficialDept(data.department) &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 32 &&
+        isValidUsernameLower(data.usernameLower) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 24 &&
+        data.virtualEmail is string && data.virtualEmail.size() >= 10 && data.virtualEmail.size() <= 160 &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 16 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() == 64 &&
+        data.accessCodeId is string && data.accessCodeId.size() <= 64 &&
+        data.status in ['approved', 'suspended'] &&
+        (!('lastLoginAtMs' in data) || (data.lastLoginAtMs is number && data.lastLoginAtMs >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameIndex(data) {
+      return data.keys().hasAll([
+          'usernameLower', 'role', 'department', 'accountId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'usernameLower', 'role', 'department', 'accountId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUsernameLower(data.usernameLower) &&
+        data.role in ['department', 'teacher', 'student', 'parent'] &&
+        ((data.role == 'department' && isOfficialDept(data.department)) || (data.role != 'department' && data.department == '')) &&
+        isValidId(data.accountId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collections ---
     match /teachings/{teachingId} {
       allow get, list: if true;
-      allow create: if isValidId(teachingId) &&
+      allow create, update: if isValidId(teachingId) &&
         isValidTeaching(incoming()) &&
-        incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (isTeacher() && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          resource == null
+            ? (
+                incoming().createdAt == request.time &&
+                (
+                  (isTeacher() && incoming().authorId == request.auth.uid) ||
+                  isApprovedPhoneTeacher(incoming().authorId) ||
+                  isApprovedDeptCodeAccount(incoming().authorId, 'education_training')
+                )
+              )
+            : (
+                (
+                  isTeacher() ||
+                  isApprovedPhoneTeacher(existing().authorId) ||
+                  isApprovedDeptCodeAccount(existing().authorId, 'education_training')
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'bodyAm', 'bodyEn',
+                  'category', 'classLevel', 'subject', 'lessonOrder', 'status',
+                  'linkedDocumentId', 'linkedExamId', 'authorName', 'readingMinutes',
+                  'publishedDate', 'featured', 'audioUrl', 'videoUrl', 'updatedAt'
+                ])
+              )
         );
-      allow update: if isValidId(teachingId) &&
-        (
-          isTeacher() ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-        ) &&
-        isValidTeaching(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'bodyAm', 'bodyEn',
-          'category', 'classLevel', 'subject', 'lessonOrder', 'status',
-          'linkedDocumentId', 'linkedExamId', 'authorName', 'readingMinutes',
-          'publishedDate', 'featured', 'audioUrl', 'videoUrl', 'updatedAt'
-        ]);
-      allow delete: if isValidId(teachingId) && (
-        isTeacher() ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
     }
 
     match /mezmurs/{mezmurId} {
       allow get, list: if true;
-      allow create: if isValidId(mezmurId) &&
-        isDeptStaff('mezmur_arts') &&
+      allow create, update: if isValidId(mezmurId) &&
         isValidMezmur(incoming()) &&
-        incoming().authorId == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(mezmurId) &&
-        isDeptStaff('mezmur_arts') &&
-        isValidMezmur(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'titleAm', 'titleEn', 'seasonAm', 'seasonEn', 'category', 'customCategoryAm',
-          'lyricsAm', 'lyricsEn', 'composerAm', 'composerEn',
-          'audioUrl', 'videoUrl', 'updatedAt'
-        ]);
-      allow delete: if isValidId(mezmurId) && isDeptStaff('mezmur_arts');
+        (
+          resource == null
+            ? (
+                incoming().createdAt == request.time &&
+                (
+                  (isDeptStaff('mezmur_arts') && incoming().authorId == request.auth.uid) ||
+                  isApprovedDeptCodeAccount(incoming().authorId, 'mezmur_arts')
+                )
+              )
+            : (
+                (
+                  isDeptStaff('mezmur_arts') ||
+                  isApprovedDeptCodeAccount(existing().authorId, 'mezmur_arts')
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'titleAm', 'titleEn', 'seasonAm', 'seasonEn', 'category', 'customCategoryAm',
+                  'lyricsAm', 'lyricsEn', 'composerAm', 'composerEn',
+                  'audioUrl', 'videoUrl', 'updatedAt'
+                ])
+              )
+        );
+      allow delete: if isDeptStaff('mezmur_arts') ||
+        isApprovedDeptCodeAccount(existing().authorId, 'mezmur_arts');
     }
 
     match /events/{eventId} {
       allow get, list: if true;
-      allow create: if isValidId(eventId) &&
-        isDeptStaff('program_gubae') &&
+      allow create, update: if isValidId(eventId) &&
         isValidEvent(incoming()) &&
-        incoming().authorId == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(eventId) &&
-        isDeptStaff('program_gubae') &&
-        isValidEvent(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'titleAm', 'titleEn', 'descriptionAm', 'descriptionEn', 'eventDate',
-          'timeLabelAm', 'timeLabelEn', 'locationAm', 'locationEn',
-          'eventType', 'isHighlighted', 'updatedAt'
-        ]);
-      allow delete: if isValidId(eventId) && isDeptStaff('program_gubae');
+        (
+          resource == null
+            ? (
+                incoming().createdAt == request.time &&
+                (
+                  (isDeptStaff('program_gubae') && incoming().authorId == request.auth.uid) ||
+                  isApprovedDeptCodeAccount(incoming().authorId, 'program_gubae')
+                )
+              )
+            : (
+                (
+                  isDeptStaff('program_gubae') ||
+                  isApprovedDeptCodeAccount(existing().authorId, 'program_gubae')
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'titleAm', 'titleEn', 'descriptionAm', 'descriptionEn', 'eventDate',
+                  'timeLabelAm', 'timeLabelEn', 'locationAm', 'locationEn',
+                  'eventType', 'isHighlighted', 'updatedAt'
+                ])
+              )
+        );
+      allow delete: if isDeptStaff('program_gubae') ||
+        isApprovedDeptCodeAccount(existing().authorId, 'program_gubae');
     }
 
     match /registrations/{registrationId} {
-      allow get: if isValidId(registrationId) && (
-        isDeptStaff('hr_admin') ||
-        (isEmailVerified() && existing().applicantUid == request.auth.uid)
-      );
+      allow get: if isDeptStaff('hr_admin') ||
+        (isEmailVerified() && existing().applicantUid == request.auth.uid);
       allow list: if isEmailVerified() && (
-        isAnyActiveAdmin() ||
+        isAdminEmail() ||
         existing().applicantUid == request.auth.uid
       );
       allow create: if isEmailVerified() &&
@@ -1657,8 +1798,6 @@ service cloud.firestore {
       allow update: if isEmailVerified() &&
         isValidId(registrationId) &&
         isValidRegistration(incoming()) &&
-        incoming().applicantUid == existing().applicantUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
@@ -1675,11 +1814,11 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(registrationId) && isDeptStaff('hr_admin');
+      allow delete: if isDeptStaff('hr_admin');
     }
 
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && isBootstrappedAdmin();
+      allow get: if isBootstrappedAdmin();
       allow list: if isBootstrappedAdmin();
       allow create: if isBootstrappedAdmin() &&
         isValidId(adminId) &&
@@ -1687,16 +1826,16 @@ service cloud.firestore {
         incoming().addedByUid == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+      allow delete: if isBootstrappedAdmin();
     }
 
     match /departmentMembers/{memberId} {
-      allow get: if isValidId(memberId) && (
-        isBootstrappedAdmin() ||
-        (isEmailVerified() && existing().uid == request.auth.uid)
+      allow get: if isEmailVerified() && (
+        isAdminEmail() ||
+        existing().uid == request.auth.uid
       );
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAdminEmail() ||
         existing().uid == request.auth.uid
       );
       allow create: if isBootstrappedAdmin() &&
@@ -1706,45 +1845,51 @@ service cloud.firestore {
         incoming().addedByUid == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isBootstrappedAdmin() && isValidId(memberId);
+      allow delete: if isBootstrappedAdmin();
     }
 
     match /deptRecords/{recordId} {
-      allow get: if isValidId(recordId) && isDeptStaff(existing().department);
-      allow list: if isEmailVerified() && (
-        isAnyActiveAdmin() ||
-        existing().authorId == request.auth.uid ||
-        request.auth.token.email in existing().authorizedEmails
+      allow get: if isDeptStaff(existing().department) ||
+        isApprovedDeptCodeAccount(existing().authorId, existing().department);
+      allow list: if (existing().authorId >= 'dep_' && existing().authorId < 'deq_') || (
+        isEmailVerified() && (
+          isAdminEmail() ||
+          existing().authorId == request.auth.uid ||
+          request.auth.token.email in existing().authorizedEmails
+        )
       );
       allow create: if isValidId(recordId) &&
-        isDeptStaff(incoming().department) &&
         isValidDeptRecord(incoming()) &&
-        incoming().authorId == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff(incoming().department) && incoming().authorId == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().authorId, incoming().department)
+        );
       allow update: if isValidId(recordId) &&
-        isDeptStaff(existing().department) &&
+        (
+          isDeptStaff(existing().department) ||
+          isApprovedDeptCodeAccount(existing().authorId, existing().department)
+        ) &&
         isValidDeptRecord(incoming()) &&
-        incoming().department == existing().department &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'recordType', 'titleAm', 'titleEn', 'detailsAm', 'detailsEn',
           'status', 'dateLabel', 'metricLabel', 'amount', 'ownerName',
           'authorizedEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(recordId) && isDeptStaff(existing().department);
+      allow delete: if isDeptStaff(existing().department) ||
+        isApprovedDeptCodeAccount(existing().authorId, existing().department);
     }
 
     match /exams/{examId} {
-      allow get: if isValidId(examId) && (
+      allow get: if existing().status == 'published' ||
         isTeacher() ||
-        existing().status == 'published' ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
       allow list: if existing().status == 'published' ||
         (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
+        (existing().authorId >= 'dep_education_training__' && existing().authorId < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().authorId == request.auth.uid ||
@@ -1757,35 +1902,31 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          isApprovedPhoneTeacher(incoming().authorId) ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'education_training')
         );
       allow update: if isValidId(examId) &&
         (
           isTeacher() ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+          isApprovedPhoneTeacher(existing().authorId) ||
+          isApprovedDeptCodeAccount(existing().authorId, 'education_training')
         ) &&
         isValidExam(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'academicYear', 'subject', 'classLevel', 'durationMinutes',
           'scheduledStartAt', 'status', 'instructions', 'questions', 'totalPoints',
           'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(examId) && (
-        isTeacher() ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
     }
 
     match /examSubmissions/{submissionId} {
-      allow get: if isValidId(submissionId) && (
-        isTeacher() ||
+      allow get: if isTeacher() ||
         (isEmailVerified() && existing().studentUid == request.auth.uid) ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-        hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
-      );
+        existing().studentUid.matches('^stu_[0-9]{9,15}$');
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || isTeacher() || (
         isEmailVerified() && (
           existing().studentUid == request.auth.uid ||
@@ -1810,34 +1951,31 @@ service cloud.firestore {
       allow update: if isValidId(submissionId) &&
         (
           isTeacher() ||
-          hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
+          hasApprovedPhoneTeacherStaffEmail(existing().staffEmails) ||
+          hasApprovedDeptCodeStaffEmail(existing().staffEmails, 'education_training')
         ) &&
         isValidExamSubmission(incoming()) &&
-        incoming().examId == existing().examId &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().submittedAt == existing().submittedAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'scoreOutOf100', 'status', 'teacherNote', 'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(submissionId) && (
-        isTeacher() ||
-        hasApprovedPhoneTeacherStaffEmail(existing().staffEmails)
-      );
+      allow delete: if isTeacher() ||
+        hasApprovedPhoneTeacherStaffEmail(existing().staffEmails) ||
+        hasApprovedDeptCodeStaffEmail(existing().staffEmails, 'education_training');
     }
 
     match /studentResults/{resultId} {
-      allow get: if isValidId(resultId) && (
-        isTeacher() ||
+      allow get: if isTeacher() ||
         (isEmailVerified() && (
           existing().studentUid == request.auth.uid ||
           existing().studentEmail == request.auth.token.email
         )) ||
         existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
-      );
+        isApprovedPhoneTeacher(existing().updatedByUid) ||
+        isApprovedDeptCodeAccount(existing().updatedByUid, 'education_training');
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         (existing().updatedByUid >= 'tea_0' && existing().updatedByUid < 'tea_:') ||
+        (existing().updatedByUid >= 'dep_education_training__' && existing().updatedByUid < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().studentUid == request.auth.uid ||
@@ -1851,29 +1989,29 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().updatedByUid)
+          isApprovedPhoneTeacher(incoming().updatedByUid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
         );
       allow update: if isValidId(resultId) &&
         isValidStudentResult(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().updatedByUid)
+          isApprovedPhoneTeacher(incoming().updatedByUid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'academicYear', 'studentUid', 'studentEmail', 'studentName',
           'baptismalName', 'classLevel', 'scores', 'componentScores', 'totalScore',
           'averageOutOf100', 'remarks', 'staffEmails', 'updatedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(resultId) && (
-        isTeacher() ||
-        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().updatedByUid) ||
+        isApprovedDeptCodeAccount(existing().updatedByUid, 'education_training');
     }
 
     match /studentAccounts/{accountId} {
-      allow get: if isValidId(accountId);
+      allow get: if true;
       allow list: if isAnyActiveAdmin();
       allow create: if isValidId(accountId) &&
         isValidStudentAccount(incoming()) &&
@@ -1882,20 +2020,50 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          incoming().status == 'pending' ||
-          ((isAnyActiveAdmin() || isDeptStaff('hr_admin')) && incoming().status == 'approved')
+          (isDeptStaff('hr_admin') && incoming().status in ['pending', 'approved']) ||
+          (
+            (
+              !('usernameLower' in incoming()) ||
+              (
+                isValidUsernameLower(incoming().usernameLower) &&
+                existsAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)) &&
+                getAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)).data.accountId == accountId
+              )
+            ) &&
+            (
+              (
+                'accessCodeId' in incoming() &&
+                incoming().accessCodeId is string &&
+                incoming().accessCodeId.matches('^ac_[a-f0-9]{32}$') &&
+                exists(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+                get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.role == 'student' &&
+                (
+                  (get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.autoApprove == true && incoming().status == 'approved') ||
+                  (get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.autoApprove == false && incoming().status == 'pending')
+                ) &&
+                existsAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+                getAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.lastUsedByUid == accountId
+              ) ||
+              (
+                'registrationTxKey' in incoming() &&
+                'registrationTxId' in incoming() &&
+                'registrationPaymentChannel' in incoming() &&
+                incoming().status == 'pending' &&
+                !exists(/databases/$(database)/documents/registrationTxLocks/$(incoming().registrationTxKey)) &&
+                !exists(/databases/$(database)/documents/paymentTransactionLocks/$(incoming().registrationTxKey)) &&
+                existsAfter(/databases/$(database)/documents/registrationTxLocks/$(incoming().registrationTxKey)) &&
+                getAfter(/databases/$(database)/documents/registrationTxLocks/$(incoming().registrationTxKey)).data.accountId == accountId &&
+                getAfter(/databases/$(database)/documents/registrationTxLocks/$(incoming().registrationTxKey)).data.status == 'pending'
+              )
+            )
+          )
         );
       allow update: if isValidId(accountId) &&
         isValidStudentAccount(incoming()) &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().phone == existing().phone &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
-            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
+            isDeptStaff('hr_admin') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'firstName', 'fatherName', 'grandfatherName', 'fullName', 'baptismalName',
               'gender', 'age', 'ageGroup', 'studyMode', 'department', 'notes', 'profile',
@@ -1903,22 +2071,13 @@ service cloud.firestore {
             ])
           ) ||
           (
-            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
-            incoming().status == existing().status &&
-            incoming().department == existing().department &&
-            incoming().ageGroup == existing().ageGroup &&
-            incoming().fullName == existing().fullName &&
+            isDeptStaff('hr_admin') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'passwordSalt', 'passwordHash', 'updatedAt'
             ])
           ) ||
           (
             existing().status == 'approved' &&
-            incoming().status == 'approved' &&
-            incoming().ageGroup == existing().ageGroup &&
-            incoming().department == existing().department &&
-            incoming().baptismalName == existing().baptismalName &&
-            incoming().fullName == existing().fullName &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'notes', 'profile', 'passwordSalt', 'passwordHash', 'updatedAt'
             ])
@@ -1926,9 +2085,6 @@ service cloud.firestore {
           (
             existing().status == 'rejected' &&
             incoming().status == 'pending' &&
-            incoming().department == existing().department &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
             incoming().keys().hasAll(['firstName', 'fatherName', 'grandfatherName', 'gender', 'age', 'profile']) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1938,13 +2094,6 @@ service cloud.firestore {
           ) ||
           (
             existing().status in ['pending', 'reviewed', 'approved'] &&
-            incoming().status == existing().status &&
-            incoming().ageGroup == existing().ageGroup &&
-            incoming().department == existing().department &&
-            incoming().baptismalName == existing().baptismalName &&
-            incoming().fullName == existing().fullName &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             (!('firstLoginAtMs' in existing()) || incoming().firstLoginAtMs == existing().firstLoginAtMs) &&
             (!('totalActiveSeconds' in existing()) || incoming().totalActiveSeconds >= existing().totalActiveSeconds) &&
             (!('loginCount' in existing()) || incoming().loginCount >= existing().loginCount) &&
@@ -1954,11 +2103,11 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(accountId) && (isAnyActiveAdmin() || isDeptStaff('hr_admin'));
+      allow delete: if isDeptStaff('hr_admin');
     }
 
     match /departmentLocks/{deptId} {
-      allow get: if isValidId(deptId) && isOfficialDept(deptId) && isDeptStaff(deptId);
+      allow get: if isOfficialDept(deptId) && isDeptStaff(deptId);
       allow list: if isBootstrappedAdmin();
       allow create: if isValidId(deptId) &&
         isOfficialDept(deptId) &&
@@ -1972,23 +2121,21 @@ service cloud.firestore {
         isOfficialDept(deptId) &&
         isBootstrappedAdmin() &&
         isValidDepartmentLock(incoming()) &&
-        incoming().department == existing().department &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'passcodeSalt', 'passcodeHash', 'updatedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(deptId) && isOfficialDept(deptId) && isBootstrappedAdmin();
+      allow delete: if isOfficialDept(deptId) && isBootstrappedAdmin();
     }
 
     match /deptAccessRequests/{requestId} {
-      allow get: if isValidId(requestId) && (
-        isBootstrappedAdmin() ||
-        (isEmailVerified() && existing().uid == request.auth.uid)
+      allow get: if isEmailVerified() && (
+        isAdminEmail() ||
+        existing().uid == request.auth.uid
       );
       allow list: if isEmailVerified() && (
-        isBootstrappedAdmin() ||
+        isAdminEmail() ||
         existing().uid == request.auth.uid
       );
       allow create: if isEmailVerified() &&
@@ -2002,17 +2149,11 @@ service cloud.firestore {
       allow update: if isValidId(requestId) &&
         isBootstrappedAdmin() &&
         isValidDeptAccessRequest(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().displayName == existing().displayName &&
-        incoming().department == existing().department &&
-        incoming().note == existing().note &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
-      allow delete: if isValidId(requestId) && (
-        isBootstrappedAdmin() ||
-        (isEmailVerified() && existing().uid == request.auth.uid)
+      allow delete: if isEmailVerified() && (
+        isAdminEmail() ||
+        existing().uid == request.auth.uid
       );
     }
 
@@ -2020,75 +2161,84 @@ service cloud.firestore {
       allow get, list: if existing().isActive == true ||
         (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
         (existing().authorId >= 'stu_0' && existing().authorId < 'stu_:') ||
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().authorId == request.auth.uid);
+        (existing().authorId >= 'dep_' && existing().authorId < 'deq_') ||
+        (isEmailVerified() && (isAdminEmail() || existing().authorId == request.auth.uid));
       allow create: if isValidId(notificationId) &&
         isValidStudentNotification(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
           (
+            isEmailVerified() &&
             incoming().authorId == request.auth.uid &&
             (
-              isAnyActiveAdmin() ||
-              (incoming().senderDepartment == 'teacher' && isTeacher()) ||
-              (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
+              isAdminEmail() ||
+              (incoming().senderDepartment == 'teacher' && (isDeptMemberPath('education_training') || isTeacherDocActive())) ||
+              (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptMemberPath(incoming().senderDepartment))
             )
           ) ||
           (incoming().senderDepartment == 'teacher' && isApprovedPhoneTeacher(incoming().authorId)) ||
           (
+            incoming().senderDepartment != 'admin' &&
+            incoming().senderDepartment != 'teacher' &&
+            isApprovedDeptCodeAccount(incoming().authorId, incoming().senderDepartment)
+          ) ||
+          (
             incoming().senderDepartment == 'education_training' &&
             incoming().targetClassLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-            delegateCan(incoming().authorId, incoming().targetClassLevel, 'alerts')
+            delegateCan(incoming().authorId, incoming().targetClassLevel, 'canSendClassAlerts')
           )
         );
       allow update: if isValidId(notificationId) &&
         isValidStudentNotification(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().senderDepartment == existing().senderDepartment &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAnyActiveAdmin() ||
-          (existing().senderDepartment == 'teacher' && isTeacher()) ||
-          (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
-          (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
+          (
+            isEmailVerified() && (
+              isAdminEmail() ||
+              (existing().senderDepartment == 'teacher' && (isDeptMemberPath('education_training') || isTeacherDocActive())) ||
+              (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptMemberPath(existing().senderDepartment))
+            )
+          ) ||
+          (existing().senderDepartment == 'teacher' && isApprovedPhoneTeacher(existing().authorId)) ||
+          (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isApprovedDeptCodeAccount(existing().authorId, existing().senderDepartment)) ||
           (
             existing().senderDepartment == 'education_training' &&
             existing().authorId.matches('^stu_[0-9]{9,15}$') &&
             incoming().targetClassLevel == existing().targetClassLevel &&
-            delegateCan(existing().authorId, existing().targetClassLevel, 'alerts')
+            delegateCan(existing().authorId, existing().targetClassLevel, 'canSendClassAlerts')
           )
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'message', 'senderName', 'targetClassLevel', 'targetDepartment', 'priority', 'isActive', 'updatedAt'
         ]);
-      allow delete: if isValidId(notificationId) && (
-        isAnyActiveAdmin() ||
-        (existing().senderDepartment == 'teacher' && isTeacher()) ||
-        (existing().senderDepartment == 'teacher' && existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId)) ||
-        (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptStaff(existing().senderDepartment)) ||
+      allow delete: if (
+          isEmailVerified() && (
+            isAdminEmail() ||
+            (existing().senderDepartment == 'teacher' && (isDeptMemberPath('education_training') || isTeacherDocActive())) ||
+            (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isDeptMemberPath(existing().senderDepartment))
+          )
+        ) ||
+        (existing().senderDepartment == 'teacher' && isApprovedPhoneTeacher(existing().authorId)) ||
+        (existing().senderDepartment != 'admin' && existing().senderDepartment != 'teacher' && isApprovedDeptCodeAccount(existing().authorId, existing().senderDepartment)) ||
         (
           existing().senderDepartment == 'education_training' &&
           existing().authorId.matches('^stu_[0-9]{9,15}$') &&
-          delegateCan(existing().authorId, existing().targetClassLevel, 'alerts')
-        )
-      );
+          delegateCan(existing().authorId, existing().targetClassLevel, 'canSendClassAlerts')
+        );
     }
 
     match /attendance/{attendanceId} {
-      allow get: if isValidId(attendanceId) && (
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
         isDeptStaff(existing().department) ||
-        (existing().department == 'education_training' && isTeacher()) ||
-        (existing().department == 'education_training' && existing().recordedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().recordedByUid)) ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
+        (existing().department == 'education_training' && isTeacherProfileOnly());
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         (existing().recordedByUid >= 'tea_0' && existing().recordedByUid < 'tea_:') ||
         (existing().recordedByUid >= 'stu_0' && existing().recordedByUid < 'stu_:') ||
+        (existing().recordedByUid >= 'dep_' && existing().recordedByUid < 'deq_') ||
         (existing().department == 'education_training' && isTeacher()) || (
         isEmailVerified() && (
-          isAnyActiveAdmin() ||
+          isAdminEmail() ||
           existing().recordedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
@@ -2100,37 +2250,35 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isDeptStaff(incoming().department) || (incoming().department == 'education_training' && isTeacher())) &&
+            (isDeptStaff(incoming().department) || (incoming().department == 'education_training' && isTeacherProfileOnly())) &&
             incoming().recordedByUid == request.auth.uid
           ) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, incoming().department) ||
           (incoming().department == 'education_training' && isApprovedPhoneTeacher(incoming().recordedByUid)) ||
           (
             incoming().department == 'education_training' &&
             (
-              delegateCan(incoming().recordedByUid, incoming().classLevel, 'attendance') ||
-              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, incoming().classLevel, 'excuses'))
+              delegateCan(incoming().recordedByUid, incoming().classLevel, 'canTakeAttendance') ||
+              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, incoming().classLevel, 'canReviewExcuses'))
             )
           )
         );
       allow update: if isValidId(attendanceId) &&
         isValidAttendance(incoming()) &&
-        incoming().department == existing().department &&
-        incoming().sessionDate == existing().sessionDate &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
-            (isDeptStaff(existing().department) || (existing().department == 'education_training' && isTeacher())) &&
+            (isDeptStaff(existing().department) || (existing().department == 'education_training' && isTeacherProfileOnly())) &&
             incoming().recordedByUid == request.auth.uid
           ) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, existing().department) ||
           (existing().department == 'education_training' && isApprovedPhoneTeacher(incoming().recordedByUid)) ||
           (
             existing().department == 'education_training' &&
             incoming().classLevel == existing().classLevel &&
             (
-              delegateCan(incoming().recordedByUid, existing().classLevel, 'attendance') ||
-              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, existing().classLevel, 'excuses'))
+              delegateCan(incoming().recordedByUid, existing().classLevel, 'canTakeAttendance') ||
+              (incoming().status == 'excused' && delegateCan(incoming().recordedByUid, existing().classLevel, 'canReviewExcuses'))
             )
           )
         ) &&
@@ -2138,19 +2286,14 @@ service cloud.firestore {
           'sessionMonth', 'sessionTitle', 'studentName', 'baptismalName',
           'classLevel', 'status', 'notes', 'staffEmails', 'recordedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(attendanceId) && (
-        isDeptStaff(existing().department) ||
-        (existing().department == 'education_training' && isTeacher()) ||
-        (existing().department == 'education_training' && existing().recordedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().recordedByUid))
-      );
+      allow delete: if isDeptStaff(existing().department) ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, existing().department) ||
+        (existing().department == 'education_training' && (isTeacherProfileOnly() || isApprovedPhoneTeacher(existing().recordedByUid)));
     }
 
     match /studentDirectory/{studentUid} {
-      allow get: if isValidId(studentUid) && (
-        isAnyActiveAdmin() ||
-        isDeptStaff('hr_admin') ||
-        existing().status == 'approved'
-      );
+      allow get: if isDeptStaff('hr_admin') ||
+        existing().status == 'approved';
       allow list: if isAnyActiveAdmin() || existing().status == 'approved';
       allow create: if isValidId(studentUid) &&
         isValidStudentDirectory(incoming()) &&
@@ -2159,76 +2302,87 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
+            isDeptStaff('hr_admin') &&
             incoming().updatedByUid == request.auth.uid
           ) ||
           (
-            isApprovedStudentUid(studentUid) &&
             incoming().updatedByUid == studentUid &&
             incoming().status == 'approved' &&
-            incoming().fullName == get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.fullName
+            (
+              (
+                isApprovedStudentUid(studentUid) &&
+                incoming().fullName == get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.fullName
+              ) ||
+              (
+                existsAfter(/databases/$(database)/documents/studentAccounts/$(studentUid)) &&
+                getAfter(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.status == 'approved' &&
+                incoming().fullName == getAfter(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.fullName
+              )
+            )
           )
         );
       allow update: if isValidId(studentUid) &&
-        (isAnyActiveAdmin() || isDeptStaff('hr_admin')) &&
+        isDeptStaff('hr_admin') &&
         isValidStudentDirectory(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'baptismalName', 'classLevel', 'studyMode', 'department', 'status', 'updatedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(studentUid) && (isAnyActiveAdmin() || isDeptStaff('hr_admin'));
+      allow delete: if isDeptStaff('hr_admin');
     }
 
     match /studentAlerts/{alertId} {
-      allow get: if isValidId(alertId) && (
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().authorId == request.auth.uid) ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
+      allow get: if (existing().authorId >= 'dep_' && existing().authorId < 'deq_') ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        (isEmailVerified() && (isAdminEmail() || existing().authorId == request.auth.uid));
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().authorId == request.auth.uid);
+        (existing().authorId >= 'dep_' && existing().authorId < 'deq_') ||
+        (isEmailVerified() && (isAdminEmail() || existing().authorId == request.auth.uid));
       allow create: if isValidId(alertId) &&
         isValidStudentAlert(incoming()) &&
-        incoming().authorId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isAnyActiveAdmin() ||
-          (incoming().senderDepartment == 'teacher' && isTeacher()) ||
-          (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptStaff(incoming().senderDepartment))
+          (
+            isEmailVerified() &&
+            incoming().authorId == request.auth.uid &&
+            (
+              isAdminEmail() ||
+              (incoming().senderDepartment == 'teacher' && (isDeptMemberPath('education_training') || isTeacherDocActive())) ||
+              (incoming().senderDepartment != 'admin' && incoming().senderDepartment != 'teacher' && isDeptMemberPath(incoming().senderDepartment))
+            )
+          ) ||
+          (
+            incoming().senderDepartment != 'admin' &&
+            incoming().senderDepartment != 'teacher' &&
+            isApprovedDeptCodeAccount(incoming().authorId, incoming().senderDepartment)
+          )
         );
       allow update: if isValidId(alertId) &&
         isValidStudentAlert(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().alertType == existing().alertType &&
-        incoming().title == existing().title &&
-        incoming().message == existing().message &&
-        incoming().priority == existing().priority &&
-        incoming().senderDepartment == existing().senderDepartment &&
-        incoming().senderName == existing().senderName &&
-        incoming().relatedId == existing().relatedId &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().isRead == true &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']) &&
         (
           existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-          isAnyActiveAdmin() ||
-          (isEmailVerified() && existing().authorId == request.auth.uid)
+          (isEmailVerified() && (isAdminEmail() || existing().authorId == request.auth.uid)) ||
+          (
+            existing().senderDepartment != 'admin' &&
+            existing().senderDepartment != 'teacher' &&
+            isApprovedDeptCodeAccount(existing().authorId, existing().senderDepartment)
+          )
         );
-      allow delete: if isValidId(alertId) && (
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().authorId == request.auth.uid)
-      );
+      allow delete: if (isEmailVerified() && (isAdminEmail() || existing().authorId == request.auth.uid)) ||
+        (
+          existing().senderDepartment != 'admin' &&
+          existing().senderDepartment != 'teacher' &&
+          isApprovedDeptCodeAccount(existing().authorId, existing().senderDepartment)
+        );
     }
 
     match /emailDispatches/{dispatchId} {
-      allow get: if isValidId(dispatchId) && isBootstrappedAdmin();
+      allow get: if isBootstrappedAdmin();
       allow list: if isBootstrappedAdmin();
       allow create: if isValidId(dispatchId) &&
         isBootstrappedAdmin() &&
@@ -2237,7 +2391,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(dispatchId) && isBootstrappedAdmin();
+      allow delete: if isBootstrappedAdmin();
     }
 
     match /libraryDocuments/{documentId} {
@@ -2248,70 +2402,70 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          isApprovedPhoneTeacher(incoming().authorId) ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'education_training')
         );
       allow update: if isValidId(documentId) &&
         (
           isTeacher() ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+          isApprovedPhoneTeacher(existing().authorId) ||
+          isApprovedDeptCodeAccount(existing().authorId, 'education_training')
         ) &&
         isValidLibraryDocument(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'titleAm', 'titleEn', 'summaryAm', 'summaryEn', 'contentAm',
           'category', 'classLevel', 'authorName', 'publishedYear',
           'pageCount', 'sourceLabel', 'pdfUrl', 'updatedAt'
         ]);
-      allow delete: if isValidId(documentId) && (
-        isTeacher() ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
     }
 
     match /studentCertificates/{certId} {
-      allow get: if isValidId(certId) && (
-        isDeptStaff('education_training') ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
-      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        isDeptStaff('education_training');
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().issuedByUid >= 'dep_education_training__' && existing().issuedByUid < 'dep_education_training__~') || (
         isEmailVerified() && (
-          isAnyActiveAdmin() ||
+          isAdminEmail() ||
           existing().issuedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
       );
       allow create: if isValidId(certId) &&
-        isDeptStaff('education_training') &&
         isValidStudentCertificate(incoming()) &&
-        incoming().issuedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(certId) &&
-        isDeptStaff('education_training') &&
-        isValidStudentCertificate(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().certificateCode == existing().certificateCode &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().issuedByUid == request.auth.uid &&
+        (
+          (isDeptStaff('education_training') && incoming().issuedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().issuedByUid, 'education_training')
+        );
+      allow update: if isValidId(certId) &&
+        isValidStudentCertificate(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('education_training') && incoming().issuedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().issuedByUid, 'education_training')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'studentName', 'baptismalName', 'academicYear', 'fromClassLevel',
           'toClassLevel', 'certType', 'averageScore', 'rankLabel', 'remarks',
           'issuedByName', 'issuedDate', 'staffEmails', 'issuedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(certId) && isDeptStaff('education_training');
+      allow delete: if isDeptStaff('education_training') ||
+        isApprovedDeptCodeAccount(existing().issuedByUid, 'education_training');
     }
 
     match /assignments/{assignmentId} {
-      allow get: if isValidId(assignmentId) && (
+      allow get: if existing().status == 'open' ||
         isTeacher() ||
-        existing().status == 'open' ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
       allow list: if existing().status == 'open' ||
         (existing().authorId >= 'tea_0' && existing().authorId < 'tea_:') ||
+        (existing().authorId >= 'dep_education_training__' && existing().authorId < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().authorId == request.auth.uid ||
@@ -2324,36 +2478,32 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          isApprovedPhoneTeacher(incoming().authorId) ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'education_training')
         );
       allow update: if isValidId(assignmentId) &&
         (
           isTeacher() ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+          isApprovedPhoneTeacher(existing().authorId) ||
+          isApprovedDeptCodeAccount(existing().authorId, 'education_training')
         ) &&
         isValidAssignment(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'titleAm', 'titleEn', 'descriptionAm', 'taskType', 'classLevel',
           'subjectLabel', 'dueDate', 'maxScore', 'status', 'authorName',
           'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(assignmentId) && (
-        isTeacher() ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
     }
 
     match /assignmentSubmissions/{submissionId} {
-      allow get: if isValidId(submissionId) && (
-        isTeacher() ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-        (existing().gradedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().gradedByUid))
-      );
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') || isTeacher();
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         (existing().gradedByUid >= 'tea_0' && existing().gradedByUid < 'tea_:') ||
+        (existing().gradedByUid >= 'dep_education_training__' && existing().gradedByUid < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().gradedByUid == request.auth.uid ||
@@ -2372,11 +2522,10 @@ service cloud.firestore {
             incoming().gradedByUid == request.auth.uid
           ) ||
           isApprovedPhoneTeacher(incoming().gradedByUid) ||
+          isApprovedDeptCodeAccount(incoming().gradedByUid, 'education_training') ||
           (
             get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.status == 'open' &&
-            incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
-            exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
-            get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+            isApprovedStudentUid(incoming().studentUid) &&
             incoming().status == 'submitted' &&
             incoming().score == 0 &&
             incoming().teacherFeedback == '' &&
@@ -2387,15 +2536,13 @@ service cloud.firestore {
         );
       allow update: if isValidId(submissionId) &&
         isValidAssignmentSubmission(incoming()) &&
-        incoming().assignmentId == existing().assignmentId &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
             (
               (isTeacher() && incoming().gradedByUid == request.auth.uid) ||
-              isApprovedPhoneTeacher(incoming().gradedByUid)
+              isApprovedPhoneTeacher(incoming().gradedByUid) ||
+              isApprovedDeptCodeAccount(incoming().gradedByUid, 'education_training')
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'score', 'status', 'teacherFeedback', 'gradedByUid',
@@ -2416,83 +2563,88 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['responseText', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(submissionId) && (
-        isTeacher() ||
-        (existing().gradedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().gradedByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().gradedByUid) ||
+        isApprovedDeptCodeAccount(existing().gradedByUid, 'education_training');
     }
 
     match /memberContributions/{contribId} {
-      allow get: if isValidId(contribId) && (
-        isDeptStaff('finance_property') ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
-      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') || (
+      allow get: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property') ||
+        existing().studentUid.matches('^stu_[0-9]{9,15}$');
+      allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
+        (existing().recordedByUid >= 'dep_finance_property__' && existing().recordedByUid < 'dep_finance_property__~') || (
         isEmailVerified() && (
-          isAnyActiveAdmin() ||
+          isAdminEmail() ||
           existing().recordedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
       );
       allow create: if isValidId(contribId) &&
-        isDeptStaff('finance_property') &&
         isValidMemberContribution(incoming()) &&
-        incoming().recordedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(contribId) &&
-        isDeptStaff('finance_property') &&
-        isValidMemberContribution(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().receiptNumber == existing().receiptNumber &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().recordedByUid == request.auth.uid &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        );
+      allow update: if isValidId(contribId) &&
+        isValidMemberContribution(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'studentName', 'baptismalName', 'classLevel', 'category',
           'monthLabel', 'amountEtb', 'paymentMethod', 'paidDate', 'notes',
           'recordedByName', 'staffEmails', 'recordedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(contribId) && isDeptStaff('finance_property');
+      allow delete: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property');
     }
 
     match /schoolExpenses/{expenseId} {
-      allow get: if isValidId(expenseId) && isDeptStaff('finance_property');
-      allow list: if isEmailVerified() && (
-        isAnyActiveAdmin() ||
-        existing().recordedByUid == request.auth.uid ||
-        request.auth.token.email in existing().staffEmails
+      allow get: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property');
+      allow list: if (existing().recordedByUid >= 'dep_finance_property__' && existing().recordedByUid < 'dep_finance_property__~') || (
+        isEmailVerified() && (
+          isAdminEmail() ||
+          existing().recordedByUid == request.auth.uid ||
+          request.auth.token.email in existing().staffEmails
+        )
       );
       allow create: if isValidId(expenseId) &&
-        isDeptStaff('finance_property') &&
         isValidSchoolExpense(incoming()) &&
-        incoming().recordedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(expenseId) &&
-        isDeptStaff('finance_property') &&
-        isValidSchoolExpense(incoming()) &&
-        incoming().voucherNumber == existing().voucherNumber &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().recordedByUid == request.auth.uid &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        );
+      allow update: if isValidId(expenseId) &&
+        isValidSchoolExpense(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'category', 'amountEtb', 'paymentMethod', 'expenseDate',
           'notes', 'recordedByName', 'staffEmails', 'recordedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(expenseId) && isDeptStaff('finance_property');
+      allow delete: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property');
     }
 
     match /spiritualQuestions/{questionId} {
-      allow get: if isValidId(questionId) && (
-        existing().isPublicFaq == true ||
-        isTeacher() ||
+      allow get: if existing().isPublicFaq == true ||
         existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-        (existing().answeredByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().answeredByUid))
-      );
+        isTeacher();
       allow list: if existing().isPublicFaq == true ||
         (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         (existing().answeredByUid >= 'tea_0' && existing().answeredByUid < 'tea_:') ||
+        (existing().answeredByUid >= 'dep_education_training__' && existing().answeredByUid < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().answeredByUid == request.auth.uid ||
@@ -2501,9 +2653,7 @@ service cloud.firestore {
         );
       allow create: if isValidId(questionId) &&
         isValidSpiritualQuestion(incoming()) &&
-        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
-        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
-        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        isApprovedStudentUid(incoming().studentUid) &&
         incoming().status == 'pending' &&
         incoming().answerBody == '' &&
         incoming().answeredByUid == '' &&
@@ -2513,30 +2663,28 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(questionId) &&
         isValidSpiritualQuestion(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().answeredByUid == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().answeredByUid)
+          isApprovedPhoneTeacher(incoming().answeredByUid) ||
+          isApprovedDeptCodeAccount(incoming().answeredByUid, 'education_training')
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'answerBody', 'answeredByName', 'answeredByUid',
           'isPublicFaq', 'category', 'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(questionId) && (
-        isTeacher() ||
-        (existing().answeredByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().answeredByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().answeredByUid) ||
+        isApprovedDeptCodeAccount(existing().answeredByUid, 'education_training');
     }
 
     match /teachers/{teacherUid} {
-      allow get: if isValidId(teacherUid) && (
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && request.auth.uid == teacherUid)
+      allow get: if isEmailVerified() && (
+        isAdminEmail() ||
+        request.auth.uid == teacherUid
       );
       allow list: if isEmailVerified() && (
-        isAnyActiveAdmin() ||
+        isAdminEmail() ||
         existing().uid == request.auth.uid
       );
       allow create: if isValidId(teacherUid) &&
@@ -2549,8 +2697,6 @@ service cloud.firestore {
       allow update: if isValidId(teacherUid) &&
         isAnyActiveAdmin() &&
         isValidTeacherRecord(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().addedByUid == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2558,16 +2704,16 @@ service cloud.firestore {
           'specialization', 'assignedClasses', 'assignedSubjects',
           'status', 'addedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(teacherUid) && isAnyActiveAdmin();
+      allow delete: if isAnyActiveAdmin();
     }
 
     match /teacherAccessRequests/{requestId} {
-      allow get: if isValidId(requestId) && (
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().uid == request.auth.uid)
+      allow get: if isEmailVerified() && (
+        isAdminEmail() ||
+        existing().uid == request.auth.uid
       );
       allow list: if isEmailVerified() && (
-        isAnyActiveAdmin() ||
+        isAdminEmail() ||
         existing().uid == request.auth.uid
       );
       allow create: if isEmailVerified() &&
@@ -2581,21 +2727,18 @@ service cloud.firestore {
       allow update: if isValidId(requestId) &&
         isAnyActiveAdmin() &&
         isValidTeacherAccessRequest(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'assignedClasses', 'assignedSubjects', 'updatedAt'
         ]);
-      allow delete: if isValidId(requestId) && (
-        isAnyActiveAdmin() ||
-        (isEmailVerified() && existing().uid == request.auth.uid)
+      allow delete: if isEmailVerified() && (
+        isAdminEmail() ||
+        existing().uid == request.auth.uid
       );
     }
 
     match /teacherAccounts/{accountId} {
-      allow get: if isValidId(accountId);
+      allow get: if true;
       allow list: if isAnyActiveAdmin();
       allow create: if isValidId(accountId) &&
         isValidTeacherAccount(incoming()) &&
@@ -2603,20 +2746,31 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          incoming().status == 'pending' ||
-          (isAnyActiveAdmin() && incoming().status == 'approved')
+          (isAnyActiveAdmin() && incoming().status in ['pending', 'approved']) ||
+          (
+            'accessCodeId' in incoming() &&
+            incoming().accessCodeId is string &&
+            incoming().accessCodeId.matches('^ac_[a-f0-9]{32}$') &&
+            'usernameLower' in incoming() &&
+            isValidUsernameLower(incoming().usernameLower) &&
+            exists(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.role == 'teacher' &&
+            (
+              (get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.autoApprove == true && incoming().status == 'approved') ||
+              (get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.autoApprove == false && incoming().status == 'pending')
+            ) &&
+            existsAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            getAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.lastUsedByUid == accountId &&
+            existsAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)) &&
+            getAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)).data.accountId == accountId
+          )
         );
       allow update: if isValidId(accountId) &&
         isValidTeacherAccount(incoming()) &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().phone == existing().phone &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
             isAnyActiveAdmin() &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'assignedClasses', 'assignedSubjects', 'specialization',
               'notes', 'status', 'rejectionReason', 'updatedAt'
@@ -2624,8 +2778,6 @@ service cloud.firestore {
           ) ||
           (
             isAnyActiveAdmin() &&
-            incoming().status == existing().status &&
-            incoming().fullName == existing().fullName &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'passwordSalt', 'passwordHash', 'updatedAt'
             ])
@@ -2633,14 +2785,6 @@ service cloud.firestore {
           (
             existing().status == 'approved' &&
             incoming().status == 'approved' &&
-            incoming().firstName == existing().firstName &&
-            incoming().fatherName == existing().fatherName &&
-            incoming().grandfatherName == existing().grandfatherName &&
-            incoming().fullName == existing().fullName &&
-            incoming().gender == existing().gender &&
-            incoming().age == existing().age &&
-            incoming().assignedClasses == existing().assignedClasses &&
-            incoming().assignedSubjects == existing().assignedSubjects &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'baptismalName', 'educationLevel', 'specialization',
               'experienceYears', 'previousServiceChurch', 'email',
@@ -2650,8 +2794,6 @@ service cloud.firestore {
           (
             existing().status == 'rejected' &&
             incoming().status == 'pending' &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'firstName', 'fatherName', 'grandfatherName', 'fullName',
@@ -2662,11 +2804,11 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(accountId) && isAnyActiveAdmin();
+      allow delete: if isAnyActiveAdmin();
     }
 
     match /pinResetRequests/{requestId} {
-      allow get: if isValidId(requestId) && isAnyActiveAdmin();
+      allow get: if isAnyActiveAdmin();
       allow list: if isAnyActiveAdmin();
       allow create: if isValidId(requestId) &&
         isValidPinResetRequest(incoming()) &&
@@ -2688,15 +2830,11 @@ service cloud.firestore {
       allow update: if isValidId(requestId) &&
         isAnyActiveAdmin() &&
         isValidPinResetRequest(incoming()) &&
-        incoming().accountRole == existing().accountRole &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().phone == existing().phone &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'resolvedByUid', 'adminNote', 'updatedAt'
         ]);
-      allow delete: if isValidId(requestId) && isAnyActiveAdmin();
+      allow delete: if isAnyActiveAdmin();
     }
 
     match /classTimetables/{entryId} {
@@ -2707,35 +2845,31 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          isApprovedPhoneTeacher(incoming().authorId) ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'education_training')
         );
       allow update: if isValidId(entryId) &&
         (
           isTeacher() ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+          isApprovedPhoneTeacher(existing().authorId) ||
+          isApprovedDeptCodeAccount(existing().authorId, 'education_training')
         ) &&
         isValidClassTimetable(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'classLevel', 'dayType', 'startTime', 'endTime',
           'subjectLabel', 'teacherName', 'roomLabel', 'notes', 'updatedAt'
         ]);
-      allow delete: if isValidId(entryId) && (
-        isTeacher() ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccount(existing().authorId, 'education_training');
     }
 
     match /absenceRequests/{requestId} {
-      allow get: if isValidId(requestId) && (
-        isTeacher() ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
-        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
-      );
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') || isTeacher();
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         (existing().reviewedByUid >= 'tea_0' && existing().reviewedByUid < 'tea_:') ||
+        (existing().reviewedByUid >= 'dep_education_training__' && existing().reviewedByUid < 'dep_education_training__~') ||
         isTeacher() || (
           isEmailVerified() && (
             existing().reviewedByUid == request.auth.uid ||
@@ -2744,9 +2878,7 @@ service cloud.firestore {
         );
       allow create: if isValidId(requestId) &&
         isValidAbsenceRequest(incoming()) &&
-        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
-        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
-        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        isApprovedStudentUid(incoming().studentUid) &&
         incoming().status == 'pending' &&
         incoming().staffNote == '' &&
         incoming().reviewedByUid == '' &&
@@ -2755,135 +2887,146 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(requestId) &&
         isValidAbsenceRequest(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().absenceDate == existing().absenceDate &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().reviewedByUid == request.auth.uid) ||
           isApprovedPhoneTeacher(incoming().reviewedByUid) ||
-          delegateCan(incoming().reviewedByUid, existing().classLevel, 'excuses')
+          isApprovedDeptCodeAccount(incoming().reviewedByUid, 'education_training') ||
+          delegateCan(incoming().reviewedByUid, existing().classLevel, 'canReviewExcuses')
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'staffNote', 'reviewedByUid', 'reviewedByName', 'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(requestId) && (
-        isTeacher() ||
-        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().reviewedByUid) ||
+        isApprovedDeptCodeAccount(existing().reviewedByUid, 'education_training');
     }
 
     match /serviceRosters/{rosterId} {
-      allow get: if isValidId(rosterId);
-      allow list: if true;
+      allow get, list: if true;
       allow create: if isValidId(rosterId) &&
         isValidServiceRoster(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          ((isTeacher() || isDeptStaff('program_gubae') || isDeptStaff('mezmur_arts')) && incoming().authorId == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().authorId)
+          (
+            isEmailVerified() &&
+            incoming().authorId == request.auth.uid &&
+            (isAdminEmail() || isDeptMemberPath('education_training') || isTeacherDocActive() || isDeptMemberPath('program_gubae') || isDeptMemberPath('mezmur_arts'))
+          ) ||
+          isApprovedPhoneTeacher(incoming().authorId) ||
+          isApprovedDeptCodeAccountIn(incoming().authorId, ['education_training', 'program_gubae', 'mezmur_arts'])
         );
       allow update: if isValidId(rosterId) &&
         (
-          isTeacher() ||
-          isDeptStaff('program_gubae') ||
-          isDeptStaff('mezmur_arts') ||
-          (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
+          (
+            isEmailVerified() &&
+            (isAdminEmail() || isDeptMemberPath('education_training') || isTeacherDocActive() || isDeptMemberPath('program_gubae') || isDeptMemberPath('mezmur_arts'))
+          ) ||
+          isApprovedPhoneTeacher(existing().authorId) ||
+          isApprovedDeptCodeAccountIn(existing().authorId, ['education_training', 'program_gubae', 'mezmur_arts'])
         ) &&
         isValidServiceRoster(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dutyDate', 'dayType', 'classLevel', 'dutyRole',
           'dutyTitle', 'assignedNames', 'notes', 'updatedAt'
         ]);
-      allow delete: if isValidId(rosterId) && (
-        isTeacher() ||
-        isDeptStaff('program_gubae') ||
-        isDeptStaff('mezmur_arts') ||
-        (existing().authorId.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().authorId))
-      );
+      allow delete: if (
+          isEmailVerified() &&
+          (isAdminEmail() || isDeptMemberPath('education_training') || isTeacherDocActive() || isDeptMemberPath('program_gubae') || isDeptMemberPath('mezmur_arts'))
+        ) ||
+        isApprovedPhoneTeacher(existing().authorId) ||
+        isApprovedDeptCodeAccountIn(existing().authorId, ['education_training', 'program_gubae', 'mezmur_arts']);
     }
 
     match /propertyItems/{itemId} {
-      allow get: if isValidId(itemId) && isDeptStaff('finance_property');
-      allow list: if isDeptStaff('finance_property');
+      allow get: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().authorId, 'finance_property');
+      allow list: if isDeptStaff('finance_property') ||
+        (existing().authorId >= 'dep_finance_property__' && existing().authorId < 'dep_finance_property__~');
       allow create: if isValidId(itemId) &&
-        isDeptStaff('finance_property') &&
         isValidPropertyItem(incoming()) &&
-        incoming().authorId == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(itemId) &&
-        isDeptStaff('finance_property') &&
-        isValidPropertyItem(incoming()) &&
-        incoming().itemCode == existing().itemCode &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('finance_property') && incoming().authorId == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'finance_property')
+        );
+      allow update: if isValidId(itemId) &&
+        isValidPropertyItem(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isDeptStaff('finance_property') ||
+          isApprovedDeptCodeAccount(incoming().authorId, 'finance_property')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'category', 'totalQuantity', 'availableQuantity',
           'location', 'notes', 'authorId', 'updatedAt'
         ]);
-      allow delete: if isValidId(itemId) && isDeptStaff('finance_property');
+      allow delete: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().authorId, 'finance_property');
     }
 
     match /propertyLoans/{loanId} {
-      allow get: if isValidId(loanId) && isDeptStaff('finance_property');
-      allow list: if isDeptStaff('finance_property') || (
+      allow get: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property');
+      allow list: if isDeptStaff('finance_property') ||
+        (existing().recordedByUid >= 'dep_finance_property__' && existing().recordedByUid < 'dep_finance_property__~') || (
         isEmailVerified() && (
           existing().recordedByUid == request.auth.uid ||
           request.auth.token.email in existing().staffEmails
         )
       );
       allow create: if isValidId(loanId) &&
-        isDeptStaff('finance_property') &&
         isValidPropertyLoan(incoming()) &&
-        incoming().recordedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(loanId) &&
-        isDeptStaff('finance_property') &&
-        isValidPropertyLoan(incoming()) &&
-        incoming().loanCode == existing().loanCode &&
-        incoming().itemId == existing().itemId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().recordedByUid == request.auth.uid &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        );
+      allow update: if isValidId(loanId) &&
+        isValidPropertyLoan(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('finance_property') && incoming().recordedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().recordedByUid, 'finance_property')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'itemName', 'category', 'quantity', 'borrowerName', 'borrowerPhone',
           'borrowerUid', 'borrowDate', 'dueDate', 'returnDate', 'status',
           'returnCondition', 'notes', 'recordedByName', 'recordedByUid',
           'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(loanId) && isDeptStaff('finance_property');
+      allow delete: if isDeptStaff('finance_property') ||
+        isApprovedDeptCodeAccount(existing().recordedByUid, 'finance_property');
     }
 
     match /studentDelegates/{studentUid} {
-      allow get: if isValidId(studentUid);
-      allow list: if isAnyActiveAdmin() ||
-        isDeptStaff('hr_admin') ||
-        isTeacher() ||
+      allow get: if true;
+      allow list: if isTeacher() ||
+        isDeptMemberOnly('hr_admin') ||
         existing().status == 'active';
       allow create: if isValidId(studentUid) &&
         isValidStudentDelegate(incoming()) &&
         incoming().studentUid == studentUid &&
-        exists(/databases/$(database)/documents/studentAccounts/$(studentUid)) &&
-        get(/databases/$(database)/documents/studentAccounts/$(studentUid)).data.status == 'approved' &&
+        isApprovedStudentUid(studentUid) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          ((isAnyActiveAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          ((isTeacher() || isDeptMemberOnly('hr_admin')) && incoming().assignedByUid == request.auth.uid) ||
           isApprovedPhoneTeacher(incoming().assignedByUid)
         );
       allow update: if isValidId(studentUid) &&
         isValidStudentDelegate(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          ((isAnyActiveAdmin() || isDeptStaff('hr_admin') || isTeacher()) && incoming().assignedByUid == request.auth.uid) ||
+          (
+            isEmailVerified() &&
+            incoming().assignedByUid == request.auth.uid &&
+            (isAdminEmail() || isDeptMemberPath('education_training') || isTeacherDocActive() || isDeptMemberPath('hr_admin'))
+          ) ||
           isApprovedPhoneTeacher(incoming().assignedByUid)
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -2891,20 +3034,15 @@ service cloud.firestore {
           'canTakeAttendance', 'canReviewExcuses', 'canSendClassAlerts',
           'canLogClassReport', 'status', 'assignedByUid', 'assignedByName', 'updatedAt'
         ]);
-      allow delete: if isValidId(studentUid) && (
-        isAnyActiveAdmin() ||
-        isDeptStaff('hr_admin') ||
-        isTeacher() ||
-        (existing().assignedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().assignedByUid))
-      );
+      allow delete: if (
+          isEmailVerified() &&
+          (isAdminEmail() || isDeptMemberPath('education_training') || isTeacherDocActive() || isDeptMemberPath('hr_admin'))
+        ) ||
+        isApprovedPhoneTeacher(existing().assignedByUid);
     }
 
     match /classSessionLogs/{logId} {
-      allow get: if isValidId(logId) && (
-        isTeacher() ||
-        existing().delegateUid.matches('^stu_[0-9]{9,15}$') ||
-        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
-      );
+      allow get: if existing().delegateUid.matches('^stu_[0-9]{9,15}$') || isTeacher();
       allow list: if (existing().delegateUid >= 'stu_0' && existing().delegateUid < 'stu_:') ||
         isTeacher() || (
           isEmailVerified() && (
@@ -2914,7 +3052,7 @@ service cloud.firestore {
         );
       allow create: if isValidId(logId) &&
         isValidClassSessionLog(incoming()) &&
-        delegateCan(incoming().delegateUid, incoming().classLevel, 'reports') &&
+        delegateCan(incoming().delegateUid, incoming().classLevel, 'canLogClassReport') &&
         incoming().status == 'submitted' &&
         incoming().reviewedByUid == '' &&
         incoming().reviewedByName == '' &&
@@ -2922,9 +3060,6 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(logId) &&
         isValidClassSessionLog(incoming()) &&
-        incoming().delegateUid == existing().delegateUid &&
-        incoming().classLevel == existing().classLevel &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().reviewedByUid == request.auth.uid) ||
@@ -2933,15 +3068,13 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'reviewedByUid', 'reviewedByName', 'staffEmails', 'updatedAt'
         ]);
-      allow delete: if isValidId(logId) && (
-        isTeacher() ||
-        (existing().reviewedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().reviewedByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().reviewedByUid);
     }
 
     match /contactMessages/{messageId} {
-      allow get: if isValidId(messageId) && (isAnyActiveAdmin() || isDeptStaff('info_relations'));
-      allow list: if isAnyActiveAdmin() || isDeptStaff('info_relations');
+      allow get: if isDeptStaff('info_relations');
+      allow list: if isDeptStaff('info_relations');
       allow create: if isValidId(messageId) &&
         isValidContactMessage(incoming()) &&
         incoming().status == 'new' &&
@@ -2950,66 +3083,73 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(messageId) &&
-        (isAnyActiveAdmin() || isDeptStaff('info_relations')) &&
+        isDeptStaff('info_relations') &&
         isValidContactMessage(incoming()) &&
-        incoming().fullName == existing().fullName &&
-        incoming().phone == existing().phone &&
-        incoming().email == existing().email &&
-        incoming().subject == existing().subject &&
-        incoming().message == existing().message &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'adminNote', 'resolvedByUid', 'updatedAt'
         ]);
-      allow delete: if isValidId(messageId) && (isAnyActiveAdmin() || isDeptStaff('info_relations'));
+      allow delete: if isDeptStaff('info_relations');
     }
 
     match /galleryPhotos/{photoId} {
-      allow get: if isValidId(photoId);
-      allow list: if true;
+      allow get, list: if true;
       allow create: if isValidId(photoId) &&
-        (isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
         isValidGalleryPhoto(incoming()) &&
-        incoming().authorId == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isEmailVerified() &&
+            incoming().authorId == request.auth.uid &&
+            (isAdminEmail() || isDeptMemberPath('info_relations') || isDeptMemberPath('program_gubae'))
+          ) ||
+          isApprovedDeptCodeAccountIn(incoming().authorId, ['info_relations', 'program_gubae'])
+        );
       allow update: if isValidId(photoId) &&
-        (isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')) &&
+        (
+          (
+            isEmailVerified() &&
+            (isAdminEmail() || isDeptMemberPath('info_relations') || isDeptMemberPath('program_gubae'))
+          ) ||
+          isApprovedDeptCodeAccountIn(existing().authorId, ['info_relations', 'program_gubae'])
+        ) &&
         isValidGalleryPhoto(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'titleAm', 'captionAm', 'category', 'imageUrl', 'takenDate', 'updatedAt'
         ]);
-      allow delete: if isValidId(photoId) && (
-        isAnyActiveAdmin() || isDeptStaff('info_relations') || isDeptStaff('program_gubae')
-      );
+      allow delete: if (
+          isEmailVerified() &&
+          (isAdminEmail() || isDeptMemberPath('info_relations') || isDeptMemberPath('program_gubae'))
+        ) ||
+        isApprovedDeptCodeAccountIn(existing().authorId, ['info_relations', 'program_gubae']);
     }
 
     match /classCurricula/{classLevel} {
       allow get: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'];
       allow list: if true;
       allow create: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isAnyActiveAdmin() || isDeptStaff('education_training')) &&
         isValidClassCurriculum(incoming()) &&
         incoming().classLevel == classLevel &&
-        incoming().updatedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isAnyActiveAdmin() || isDeptStaff('education_training')) &&
-        isValidClassCurriculum(incoming()) &&
-        incoming().classLevel == existing().classLevel &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().updatedByUid == request.auth.uid &&
+        (
+          (isDeptStaff('education_training') && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
+        );
+      allow update: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
+        isValidClassCurriculum(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('education_training') && incoming().updatedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'subjects', 'updatedByUid', 'updatedByName', 'updatedAt'
         ]);
       allow delete: if classLevel in ['kedamay', 'kaelay', 'salsay', 'rabay'] &&
-        (isAnyActiveAdmin() || isDeptStaff('education_training'));
+        isDeptStaff('education_training');
     }
 
     match /subjectMarkSchemes/{schemeId} {
@@ -3021,25 +3161,23 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().updatedByUid)
+          isApprovedPhoneTeacher(incoming().updatedByUid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
         );
       allow update: if isValidId(schemeId) &&
         isValidSubjectMarkScheme(incoming()) &&
-        incoming().classLevel == existing().classLevel &&
-        incoming().subjectKey == existing().subjectKey &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (isTeacher() && incoming().updatedByUid == request.auth.uid) ||
-          isApprovedPhoneTeacher(incoming().updatedByUid)
+          isApprovedPhoneTeacher(incoming().updatedByUid) ||
+          isApprovedDeptCodeAccount(incoming().updatedByUid, 'education_training')
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'items', 'updatedByUid', 'updatedByName', 'updatedAt'
         ]);
-      allow delete: if isValidId(schemeId) && (
-        isTeacher() ||
-        (existing().updatedByUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().updatedByUid))
-      );
+      allow delete: if isTeacher() ||
+        isApprovedPhoneTeacher(existing().updatedByUid) ||
+        isApprovedDeptCodeAccount(existing().updatedByUid, 'education_training');
     }
 
     match /paymentTransactionLocks/{txKey} {
@@ -3060,27 +3198,63 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(txKey) &&
-        isDeptStaff('finance_property') &&
         isValidPaymentTransactionLock(incoming()) &&
         existing().status == 'pending' &&
         incoming().status == 'approved' &&
-        incoming().txKey == existing().txKey &&
-        incoming().submissionId == existing().submissionId &&
-        incoming().academicYear == existing().academicYear &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
+        (
+          isDeptStaff('finance_property') ||
+          (
+            existsAfter(/databases/$(database)/documents/paymentSubmissions/$(existing().submissionId)) &&
+            isApprovedDeptCodeAccount(
+              getAfter(/databases/$(database)/documents/paymentSubmissions/$(existing().submissionId)).data.reviewedByUid,
+              'finance_property'
+            )
+          )
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
-      allow delete: if isValidId(txKey) && (
-        isAnyActiveAdmin() ||
-        (isDeptStaff('finance_property') && existing().status == 'pending')
-      );
+      allow delete: if isAnyActiveAdmin() ||
+        (isDeptStaff('finance_property') && existing().status == 'pending') ||
+        (
+          existing().status == 'pending' &&
+          existsAfter(/databases/$(database)/documents/paymentSubmissions/$(existing().submissionId)) &&
+          getAfter(/databases/$(database)/documents/paymentSubmissions/$(existing().submissionId)).data.status == 'rejected' &&
+          isApprovedDeptCodeAccount(
+            getAfter(/databases/$(database)/documents/paymentSubmissions/$(existing().submissionId)).data.reviewedByUid,
+            'finance_property'
+          )
+        );
+    }
+
+    match /registrationTxLocks/{txKey} {
+      allow get: if isValidId(txKey) && txKey.size() >= 4 && txKey.size() <= 64;
+      allow list: if isDeptStaff('hr_admin');
+      allow create: if isValidId(txKey) &&
+        isValidRegistrationTxLock(incoming()) &&
+        incoming().txKey == txKey &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeptStaff('hr_admin') && incoming().status in ['pending', 'approved']) ||
+          (
+            incoming().status == 'pending' &&
+            existsAfter(/databases/$(database)/documents/studentAccounts/$(incoming().accountId)) &&
+            getAfter(/databases/$(database)/documents/studentAccounts/$(incoming().accountId)).data.registrationTxKey == txKey &&
+            getAfter(/databases/$(database)/documents/studentAccounts/$(incoming().accountId)).data.status == 'pending'
+          )
+        );
+      allow update: if isValidId(txKey) &&
+        existing().status == 'pending' &&
+        incoming().status == 'approved' &&
+        incoming().updatedAt == request.time &&
+        isDeptStaff('hr_admin') &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isDeptStaff('hr_admin');
     }
 
     match /paymentSubmissions/{submissionId} {
-      allow get: if isValidId(submissionId) && (
-        isDeptStaff('finance_property') ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') ||
+        isDeptStaff('finance_property');
       allow list: if (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:') ||
         isDeptStaff('finance_property') ||
         (
@@ -3091,9 +3265,7 @@ service cloud.firestore {
         );
       allow create: if isValidId(submissionId) &&
         isValidStudentPaymentSubmission(incoming()) &&
-        incoming().studentUid.matches('^stu_[0-9]{9,15}$') &&
-        exists(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)) &&
-        get(/databases/$(database)/documents/studentAccounts/$(incoming().studentUid)).data.status == 'approved' &&
+        isApprovedStudentUid(incoming().studentUid) &&
         incoming().status == 'pending' &&
         incoming().reviewedByUid == '' &&
         incoming().reviewedByName == '' &&
@@ -3105,23 +3277,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(submissionId) &&
-        isDeptStaff('finance_property') &&
         isValidStudentPaymentSubmission(incoming()) &&
         existing().status == 'pending' &&
-        incoming().reviewedByUid == request.auth.uid &&
-        incoming().academicYear == existing().academicYear &&
-        incoming().monthLabelAm == existing().monthLabelAm &&
-        incoming().amountEtb == existing().amountEtb &&
-        incoming().paymentChannel == existing().paymentChannel &&
-        incoming().transactionId == existing().transactionId &&
-        incoming().txKey == existing().txKey &&
-        incoming().screenshotDataUrl == existing().screenshotDataUrl &&
-        incoming().studentNote == existing().studentNote &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().studentName == existing().studentName &&
-        incoming().baptismalName == existing().baptismalName &&
-        incoming().classLevel == existing().classLevel &&
-        incoming().createdAt == existing().createdAt &&
+        (
+          (isDeptStaff('finance_property') && incoming().reviewedByUid == request.auth.uid) ||
+          isApprovedDeptCodeAccount(incoming().reviewedByUid, 'finance_property')
+        ) &&
         incoming().updatedAt == request.time &&
         (
           (
@@ -3148,20 +3309,18 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(submissionId) && isAnyActiveAdmin();
+      allow delete: if isAnyActiveAdmin();
     }
 
     match /studentChatRooms/{roomId} {
-      allow get: if isValidId(roomId) && (
-        resource == null ||
-        isAnyActiveAdmin() ||
+      allow get: if resource == null ||
         existing().roomType == 'group' ||
         (
           existing().roomType == 'direct' &&
           existing().member1Uid.matches('^stu_[0-9]{9,15}$') &&
           existing().member2Uid.matches('^stu_[0-9]{9,15}$')
-        )
-      );
+        ) ||
+        isAnyActiveAdmin();
       allow list: if isAnyActiveAdmin() ||
         existing().roomType == 'group' ||
         (existing().member1Uid >= 'stu_0' && existing().member1Uid < 'stu_:') ||
@@ -3189,11 +3348,6 @@ service cloud.firestore {
         );
       allow update: if isValidId(roomId) &&
         isValidStudentChatRoom(incoming()) &&
-        incoming().roomType == existing().roomType &&
-        incoming().member1Uid == existing().member1Uid &&
-        incoming().member2Uid == existing().member2Uid &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
@@ -3237,22 +3391,18 @@ service cloud.firestore {
               ])
             )
           );
-      allow delete: if isValidId(roomId) && (
-        isAnyActiveAdmin() ||
+      allow delete: if isAnyActiveAdmin() ||
         (
           existing().roomType == 'group' &&
           roomId.matches('^grp_c_[a-zA-Z0-9_]+$') &&
           isApprovedStudentUid(existing().createdByUid)
-        )
-      );
+        );
     }
 
     match /studentChatMessages/{messageId} {
-      allow get: if isValidId(messageId) && (
-        resource == null ||
-        isAnyActiveAdmin() ||
-        existing().senderUid.matches('^stu_[0-9]{9,15}$')
-      );
+      allow get: if resource == null ||
+        existing().senderUid.matches('^stu_[0-9]{9,15}$') ||
+        isAnyActiveAdmin();
       allow list: if isAnyActiveAdmin() ||
         (existing().roomId >= 'dm_' && existing().roomId < 'dn_') ||
         (existing().roomId >= 'grp_' && existing().roomId < 'grq_');
@@ -3275,69 +3425,50 @@ service cloud.firestore {
         );
       allow update: if isValidId(messageId) &&
         isValidStudentChatMessage(incoming()) &&
-        incoming().roomId == existing().roomId &&
-        incoming().roomType == existing().roomType &&
-        incoming().senderUid == existing().senderUid &&
-        incoming().senderName == existing().senderName &&
-        incoming().senderBaptismalName == existing().senderBaptismalName &&
-        incoming().senderClassLevel == existing().senderClassLevel &&
-        incoming().recipientUid == existing().recipientUid &&
-        incoming().replyToId == existing().replyToId &&
-        incoming().replyToSenderName == existing().replyToSenderName &&
-        incoming().replyToSnippet == existing().replyToSnippet &&
-        (!('forwardedFromName' in incoming()) || ('forwardedFromName' in existing() && incoming().forwardedFromName == existing().forwardedFromName)) &&
-        (!('forwardedFromName' in existing()) || 'forwardedFromName' in incoming()) &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         isApprovedStudentUid(existing().senderUid) &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAtMs', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
         );
-      allow delete: if isValidId(messageId) && (
-        isAnyActiveAdmin() ||
-        isApprovedStudentUid(existing().senderUid)
-      );
+      allow delete: if isAnyActiveAdmin() ||
+        isApprovedStudentUid(existing().senderUid);
     }
 
     match /schoolSettings/{settingId} {
-      allow get: if settingId in ['resultVisibility', 'monthlyDues'];
+      allow get: if settingId in ['resultVisibility', 'monthlyDues', 'registrationPayment'];
       allow list: if isAnyActiveAdmin();
-      allow create: if (
-        settingId == 'resultVisibility' &&
-        isAnyActiveAdmin() &&
-        isValidResultVisibilitySetting(incoming()) &&
-        incoming().releasedByUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time
-      ) || (
-        settingId == 'monthlyDues' &&
-        (isAnyActiveAdmin() || isDeptStaff('finance_property')) &&
-        isValidMonthlyDuesSetting(incoming()) &&
-        incoming().updatedByUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time
+      allow create, update: if (
+        resource == null ? incoming().createdAt == request.time : incoming().createdAt == existing().createdAt
+      ) &&
+      incoming().updatedAt == request.time &&
+      (
+        (
+          settingId == 'resultVisibility' &&
+          isAnyActiveAdmin() &&
+          isValidResultVisibilitySetting(incoming()) &&
+          incoming().releasedByUid == request.auth.uid
+        ) || (
+          settingId == 'monthlyDues' &&
+          (
+            (isDeptStaff('finance_property') && incoming().updatedByUid == request.auth.uid) ||
+            isApprovedDeptCodeAccount(incoming().updatedByUid, 'finance_property')
+          ) &&
+          isValidMonthlyDuesSetting(incoming())
+        ) || (
+          settingId == 'registrationPayment' &&
+          (
+            (isDeptStaff('hr_admin') && incoming().updatedByUid == request.auth.uid) ||
+            isApprovedDeptCodeAccount(incoming().updatedByUid, 'hr_admin')
+          ) &&
+          isValidRegistrationPaymentSetting(incoming())
+        )
       );
-      allow update: if (
-        settingId == 'resultVisibility' &&
-        isAnyActiveAdmin() &&
-        isValidResultVisibilitySetting(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().releasedByUid == request.auth.uid
-      ) || (
-        settingId == 'monthlyDues' &&
-        (isAnyActiveAdmin() || isDeptStaff('finance_property')) &&
-        isValidMonthlyDuesSetting(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().updatedByUid == request.auth.uid
-      );
-      allow delete: if settingId in ['resultVisibility', 'monthlyDues'] && isBootstrappedAdmin();
+      allow delete: if settingId in ['resultVisibility', 'monthlyDues', 'registrationPayment'] && isBootstrappedAdmin();
     }
 
     match /parentAccounts/{accountId} {
-      allow get: if isValidId(accountId);
+      allow get: if true;
       allow list: if isAnyActiveAdmin();
       allow create: if isValidId(accountId) &&
         isValidParentAccount(incoming()) &&
@@ -3345,25 +3476,35 @@ service cloud.firestore {
         incoming().status == 'active' &&
         exists(/databases/$(database)/documents/studentAccounts/$(incoming().linkedStudentUids[0])) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isAnyActiveAdmin() ||
+          (
+            'accessCodeId' in incoming() &&
+            incoming().accessCodeId is string &&
+            incoming().accessCodeId.matches('^ac_[a-f0-9]{32}$') &&
+            'usernameLower' in incoming() &&
+            isValidUsernameLower(incoming().usernameLower) &&
+            exists(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.role == 'parent' &&
+            existsAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            getAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.lastUsedByUid == accountId &&
+            existsAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)) &&
+            getAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)).data.accountId == accountId
+          )
+        );
       allow update: if isValidId(accountId) &&
         isValidParentAccount(incoming()) &&
-        incoming().phoneKey == existing().phoneKey &&
-        incoming().phone == existing().phone &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
             isAnyActiveAdmin() &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids', 'status', 'updatedAt'
             ])
           ) ||
           (
             isAnyActiveAdmin() &&
-            incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'passwordSalt', 'passwordHash', 'updatedAt'
             ])
@@ -3371,35 +3512,23 @@ service cloud.firestore {
           (
             existing().status == 'active' &&
             incoming().status == 'active' &&
-            incoming().passwordSalt == existing().passwordSalt &&
-            incoming().passwordHash == existing().passwordHash &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'relationship', 'email', 'notes', 'linkedStudentUids', 'lastLoginAtMs', 'updatedAt'
             ])
           ) ||
           (
             existing().status == 'active' &&
-            incoming().status == 'active' &&
-            incoming().linkedStudentUids == existing().linkedStudentUids &&
-            incoming().fullName == existing().fullName &&
-            incoming().relationship == existing().relationship &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'passwordSalt', 'passwordHash', 'updatedAt'
             ])
           )
         );
-      allow delete: if isValidId(accountId) && isAnyActiveAdmin();
+      allow delete: if isAnyActiveAdmin();
     }
 
     match /parentComments/{commentId} {
-      allow get: if isValidId(commentId) && (
-        isAnyActiveAdmin() ||
-        isTeacher() ||
-        (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid)) ||
-        existing().studentUid.matches('^stu_[0-9]{9,15}$')
-      );
-      allow list: if isAnyActiveAdmin() ||
-        isTeacher() ||
+      allow get: if existing().studentUid.matches('^stu_[0-9]{9,15}$') || isTeacher();
+      allow list: if isTeacher() ||
         (existing().senderUid >= 'tea_0' && existing().senderUid < 'tea_:') ||
         (existing().studentUid >= 'stu_0' && existing().studentUid < 'stu_:');
       allow create: if isValidId(commentId) &&
@@ -3416,21 +3545,10 @@ service cloud.firestore {
         );
       allow update: if isValidId(commentId) &&
         isValidParentComment(incoming()) &&
-        incoming().studentUid == existing().studentUid &&
-        incoming().studentName == existing().studentName &&
-        incoming().classLevel == existing().classLevel &&
-        incoming().senderRole == existing().senderRole &&
-        incoming().senderUid == existing().senderUid &&
-        incoming().senderName == existing().senderName &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           (
             existing().studentUid.matches('^stu_[0-9]{9,15}$') &&
-            incoming().category == existing().category &&
-            incoming().priority == existing().priority &&
-            incoming().title == existing().title &&
-            incoming().message == existing().message &&
             incoming().isReadByParent == true &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'isReadByParent', 'parentReadAtMs', 'updatedAt'
@@ -3438,20 +3556,148 @@ service cloud.firestore {
           ) ||
           (
             (
-              isAnyActiveAdmin() ||
-              (isTeacher() && existing().senderUid == request.auth.uid) ||
-              (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid))
+              (isEmailVerified() && (isAdminEmail() || ((isDeptMemberPath('education_training') || isTeacherDocActive()) && existing().senderUid == request.auth.uid))) ||
+              isApprovedPhoneTeacher(existing().senderUid)
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'category', 'priority', 'title', 'message', 'updatedAt'
             ])
           )
         );
-      allow delete: if isValidId(commentId) && (
-        isAnyActiveAdmin() ||
-        (isTeacher() && existing().senderUid == request.auth.uid) ||
-        (existing().senderUid.matches('^tea_[0-9]{9,15}$') && isApprovedPhoneTeacher(existing().senderUid))
-      );
+      allow delete: if (isEmailVerified() && (isAdminEmail() || ((isDeptMemberPath('education_training') || isTeacherDocActive()) && existing().senderUid == request.auth.uid))) ||
+        isApprovedPhoneTeacher(existing().senderUid);
+    }
+
+    match /accessCodes/{codeId} {
+      allow get: if codeId is string && codeId.matches('^ac_[a-f0-9]{32}$');
+      allow list: if isAnyActiveAdmin();
+      allow create: if isAnyActiveAdmin() &&
+        codeId is string &&
+        codeId.matches('^ac_[a-f0-9]{32}$') &&
+        isValidRegistrationAccessCode(incoming()) &&
+        incoming().usedCount == 0 &&
+        incoming().status == 'active' &&
+        incoming().lastUsedByUid == '' &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if codeId is string &&
+        codeId.matches('^ac_[a-f0-9]{32}$') &&
+        isValidRegistrationAccessCode(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAnyActiveAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'label', 'maxUses', 'autoApprove', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'active' &&
+            existing().usedCount < existing().maxUses &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            (
+              (incoming().usedCount >= existing().maxUses && incoming().status == 'exhausted') ||
+              (incoming().usedCount < existing().maxUses && incoming().status == 'active')
+            ) &&
+            isValidId(incoming().lastUsedByUid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'usedCount', 'status', 'lastUsedByUid', 'updatedAt'
+            ]) &&
+            (
+              (
+                existing().role == 'department' &&
+                existsAfter(/databases/$(database)/documents/departmentAccounts/$(incoming().lastUsedByUid)) &&
+                getAfter(/databases/$(database)/documents/departmentAccounts/$(incoming().lastUsedByUid)).data.accessCodeId == codeId &&
+                getAfter(/databases/$(database)/documents/departmentAccounts/$(incoming().lastUsedByUid)).data.department == existing().department
+              ) ||
+              (
+                existing().role == 'teacher' &&
+                existsAfter(/databases/$(database)/documents/teacherAccounts/$(incoming().lastUsedByUid)) &&
+                getAfter(/databases/$(database)/documents/teacherAccounts/$(incoming().lastUsedByUid)).data.accessCodeId == codeId
+              ) ||
+              (
+                existing().role == 'student' &&
+                existsAfter(/databases/$(database)/documents/studentAccounts/$(incoming().lastUsedByUid)) &&
+                getAfter(/databases/$(database)/documents/studentAccounts/$(incoming().lastUsedByUid)).data.accessCodeId == codeId
+              ) ||
+              (
+                existing().role == 'parent' &&
+                existsAfter(/databases/$(database)/documents/parentAccounts/$(incoming().lastUsedByUid)) &&
+                getAfter(/databases/$(database)/documents/parentAccounts/$(incoming().lastUsedByUid)).data.accessCodeId == codeId
+              )
+            )
+          )
+        );
+      allow delete: if isAnyActiveAdmin();
+    }
+
+    match /departmentAccounts/{accountId} {
+      allow get: if true;
+      allow list: if isAnyActiveAdmin();
+      allow create: if isValidId(accountId) &&
+        isValidDepartmentAccount(incoming()) &&
+        accountId == ('dep_' + incoming().department + '__' + incoming().usernameLower) &&
+        incoming().virtualEmail == (accountId + '@dtkm.local') &&
+        incoming().status == 'approved' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAnyActiveAdmin() ||
+          (
+            incoming().accessCodeId.matches('^ac_[a-f0-9]{32}$') &&
+            exists(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.role == 'department' &&
+            get(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.department == incoming().department &&
+            existsAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)) &&
+            getAfter(/databases/$(database)/documents/accessCodes/$(incoming().accessCodeId)).data.lastUsedByUid == accountId &&
+            existsAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)) &&
+            getAfter(/databases/$(database)/documents/usernameIndex/$('un_' + incoming().usernameLower)).data.accountId == accountId
+          )
+        );
+      allow update: if isValidId(accountId) &&
+        isValidDepartmentAccount(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAnyActiveAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'roleTitle', 'phone', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAnyActiveAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'passwordSalt', 'passwordHash', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastLoginAtMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAnyActiveAdmin();
+    }
+
+    match /usernameIndex/{indexId} {
+      allow get: if indexId is string && indexId.matches('^un_[a-z0-9_\\-]{3,32}$');
+      allow list: if isAnyActiveAdmin();
+      allow create: if indexId is string &&
+        indexId.matches('^un_[a-z0-9_\\-]{3,32}$') &&
+        isValidUsernameIndex(incoming()) &&
+        indexId == ('un_' + incoming().usernameLower) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().role == 'department' && existsAfter(/databases/$(database)/documents/departmentAccounts/$(incoming().accountId))) ||
+          (incoming().role == 'teacher' && existsAfter(/databases/$(database)/documents/teacherAccounts/$(incoming().accountId))) ||
+          (incoming().role == 'student' && existsAfter(/databases/$(database)/documents/studentAccounts/$(incoming().accountId))) ||
+          (incoming().role == 'parent' && existsAfter(/databases/$(database)/documents/parentAccounts/$(incoming().accountId)))
+        );
+      allow update: if false;
+      allow delete: if isAnyActiveAdmin();
     }
   }
 }

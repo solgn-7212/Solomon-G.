@@ -56,6 +56,7 @@ import {
   StudentAccount,
   StudentNotification,
 } from '../types';
+import { formatDateTimeToEthiopianAm } from '../utils/ethiopianCalendar';
 
 interface StudentNotificationManagerProps {
   senderUid: string;
@@ -91,41 +92,16 @@ interface FlaggedAttendanceStudent {
 }
 
 function formatTs(ts: unknown): string {
-  if (
-    ts &&
-    typeof ts === 'object' &&
-    'toDate' in ts &&
-    typeof (ts as { toDate: () => Date }).toDate === 'function'
-  ) {
-    try {
-      return (ts as { toDate: () => Date }).toDate().toLocaleString('am-ET', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return '—';
-    }
-  }
-  return 'አሁን';
+  return formatDateTimeToEthiopianAm(ts, { includeTime: true, emptyLabel: 'አሁን' });
 }
 
 function formatExamSchedule(iso?: string): string {
   if (!iso) return 'ክፍት መርሐግብር (ቀን አልተገደበም)';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
-  } catch {
-    return iso;
-  }
+  return formatDateTimeToEthiopianAm(iso, {
+    includeTime: true,
+    includeWeekday: true,
+    emptyLabel: iso,
+  });
 }
 
 const TRIGGER_LABELS: Record<EmailDispatchTriggerType, string> = {

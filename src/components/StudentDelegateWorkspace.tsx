@@ -16,6 +16,11 @@ import {
 import { CLASS_LEVEL_LABELS, normalizeClassLevel } from '../data/educationCurriculum';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
 import {
+  formatIsoToEthiopianAm,
+  getTodayIsoDate,
+} from '../utils/ethiopianCalendar';
+import { EthiopianDateInput } from './EthiopianDateInput';
+import {
   createClassSessionLog,
   createStudentNotification,
   deleteStudentNotification,
@@ -78,11 +83,7 @@ const ATTENDANCE_STATUS_META: Record<
 };
 
 function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getTodayIsoDate();
 }
 
 export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> = ({
@@ -301,7 +302,9 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
         },
         existingRecordsById
       );
-      setAttNotice(`የ${sessionDate} ስመ ጥሪ (${count} ተማሪዎች) በተሳካ ሁኔታ ተመዝግቧል።`);
+      setAttNotice(
+        `የ${formatIsoToEthiopianAm(sessionDate, { includeWeekday: true })} ስመ ጥሪ (${count} ተማሪዎች) በተሳካ ሁኔታ ተመዝግቧል።`
+      );
       const refreshed = await fetchDelegateAttendanceForDate(
         sessionDate,
         roster.map((s) => s.studentUid || s.id)
@@ -467,14 +470,13 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-bold text-[#4A3E31] mb-1">
-                  የትምህርቱ ቀን
+                  የትምህርቱ ቀን (በኢ.ዘ.)
                 </label>
-                <input
-                  type="date"
-                  required
+                <EthiopianDateInput
                   value={sessionDate}
-                  onChange={(e) => setSessionDate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs sm:text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg font-mono text-[#1F1915]"
+                  onChange={setSessionDate}
+                  compact
+                  required
                 />
               </div>
 
@@ -820,13 +822,12 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#4A3E31] mb-1">ቀን</label>
-                <input
-                  type="date"
-                  required
+                <label className="block text-xs font-bold text-[#4A3E31] mb-1">ቀን (በኢ.ዘ.)</label>
+                <EthiopianDateInput
                   value={logDate}
-                  onChange={(e) => setLogDate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs sm:text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-lg font-mono text-[#1F1915]"
+                  onChange={setLogDate}
+                  compact
+                  required
                 />
               </div>
 
@@ -927,7 +928,9 @@ export const StudentDelegateWorkspace: React.FC<StudentDelegateWorkspaceProps> =
               {myLogs.slice(0, 10).map((l) => (
                 <div key={l.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <span className="font-mono font-bold text-[#8B1E1E] mr-2">{l.sessionDate}</span>
+                    <span className="font-mono font-bold text-[#8B1E1E] mr-2">
+                      {formatIsoToEthiopianAm(l.sessionDate, { includeWeekday: true })}
+                    </span>
                     <span className="font-bold text-[#1F1915]">{l.lessonTopic}</span>
                     <span className="text-[#5C4E3D] ml-1.5">· {l.teacherName}</span>
                   </div>

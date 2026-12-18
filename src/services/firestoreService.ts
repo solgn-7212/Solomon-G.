@@ -38,6 +38,8 @@ import {
   AbsenceReasonCategory,
   AbsenceRequest,
   AbsenceRequestStatus,
+  AccessCodeRole,
+  AccessCodeStatus,
   AdminRecord,
   AgeGroup,
   AnnualSubjectKey,
@@ -61,8 +63,11 @@ import {
   ContributionCategory,
   ContributionPaymentMethod,
   Department,
+  DepartmentAccount,
+  DepartmentAccountStatus,
   DepartmentLock,
   DepartmentMember,
+  DepartmentSession,
   DeptAccessRequest,
   DeptAccessRequestStatus,
   DeptRecord,
@@ -108,6 +113,8 @@ import {
   PropertyItemCategory,
   PropertyLoan,
   PropertyLoanStatus,
+  RegistrationAccessCode,
+  RegistrationPaymentConfig,
   RegistrationStatus,
   ResultVisibilityConfig,
   SchoolExpense,
@@ -149,6 +156,7 @@ import {
   TeachingCategory,
   TeachingStatus,
   TimetableDayType,
+  UsernameIndexEntry,
 } from '../types';
 import { LIBRARY_REPOSITORY_SEEDS } from '../data/libraryRepositorySeeds';
 import {
@@ -161,9 +169,13 @@ import {
   buildWelcomeApprovalContent,
   sendEmailsViaBackend,
 } from './notificationEmailService';
+import { getTodayIsoDate } from '../utils/ethiopianCalendar';
 import {
   generateRandomSalt,
+  generateReadableAccessCode,
+  getAccessCodeDocId,
   hashDepartmentPasscode,
+  hashDeptAccountPassword,
   hashStudentPassword,
   hashTeacherPassword,
   isValidIdString,
@@ -171,7 +183,9 @@ import {
   normalizePhoneToKey,
   normalizeTransactionIdKey,
   sanitizeText,
+  usernameToIndexId,
   validateAdminTeacherAccountUpdatePayload,
+  validateAndNormalizeUsername,
   validateAssignmentPayload,
   validateAssignmentSubmissionPayload,
   validateAttendancePayload,
@@ -180,6 +194,7 @@ import {
   validateClassTimetablePayload,
   validateContactMessagePayload,
   validateContributionPayload,
+  validateDepartmentAccountPayload,
   validateDeptAccessRequestPayload,
   validateDeptRecordPayload,
   validateEmailDispatchPayload,
@@ -194,6 +209,7 @@ import {
   validatePinResetRequestPayload,
   validatePropertyItemPayload,
   validatePropertyLoanPayload,
+  validateRegistrationAccessCodePayload,
   validateRegistrationPayload,
   validateServiceRosterPayload,
   validateSpiritualQuestionPayload,
@@ -221,6 +237,7 @@ import {
   validateParentAccountPayload,
   validateParentCommentPayload,
   validateMonthlyDuesConfigPayload,
+  validateRegistrationPaymentConfigPayload,
 } from '../utils/validation';
 import { computeMonthlyPaymentReminderStatus } from '../utils/ethiopianCalendar';
 
@@ -458,8 +475,15 @@ export function subscribeDeptRecords(
   onError?: (err: Error) => void
 ) {
   const path = 'deptRecords';
+  const isDeptCodeUser = !isBootstrapped && isDeptCodeVirtualEmail(userEmail, dept);
   const q = isBootstrapped
     ? query(collection(db, path), where('department', '==', dept))
+    : isDeptCodeUser
+    ? query(
+        collection(db, path),
+        where('authorId', '>=', `dep_${dept}__`),
+        where('authorId', '<', `dep_${dept}__~`)
+      )
     : query(collection(db, path), where('authorizedEmails', 'array-contains', userEmail));
 
   return onSnapshot(
@@ -1090,6 +1114,15 @@ function isPhoneTeacherStaffEmail(email: string): boolean {
   return /^tea_[0-9]{9,15}@dtkm\.local$/i.test(email.trim());
 }
 
+function isDeptCodeVirtualEmail(email: string, dept?: OfficialDepartment): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (dept) {
+    return clean.startsWith(`dep_${dept}__`) && clean.endsWith('@dtkm.local');
+  }
+  return /^dep_[a-z_]+__[a-z0-9_-]{3,32}@dtkm\.local$/i.test(clean);
+}
+
 export function subscribeExamsForStaff(
   userEmail: string,
   isBootstrapped: boolean,
@@ -1110,12 +1143,16 @@ export function subscribeExamsForStaff(
     }
   };
 
-  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+  if (
+    !isBootstrapped &&
+    (isPhoneTeacherStaffEmail(userEmail) || isDeptCodeVirtualEmail(userEmail, 'education_training'))
+  ) {
     let teacherDocs: Exam[] = [];
+    let deptDocs: Exam[] = [];
     let publishedDocs: Exam[] = [];
     const emitMerged = () => {
       const map = new Map<string, Exam>();
-      for (const item of [...teacherDocs, ...publishedDocs]) {
+      for (const item of [...teacherDocs, ...deptDocs, ...publishedDocs]) {
         map.set(item.id, item);
       }
       onData(Array.from(map.values()).sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt)));
@@ -1136,6 +1173,22 @@ export function subscribeExamsForStaff(
       },
       emitError
     );
+    const unsubDept = onSnapshot(
+      query(
+        collection(db, path),
+        where('authorId', '>=', 'dep_education_training__'),
+        where('authorId', '<', 'dep_education_training__~'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        deptDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Exam, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
     const unsubPub = onSnapshot(
       query(collection(db, path), where('status', '==', 'published'), limit(maxDocs)),
       (snapshot) => {
@@ -1149,6 +1202,7 @@ export function subscribeExamsForStaff(
     );
     return () => {
       unsubTea();
+      unsubDept();
       unsubPub();
     };
   }
@@ -1214,7 +1268,7 @@ export function subscribeSubmissionsForStaff(
   const path = 'examSubmissions';
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('submittedAt', 'desc'), limit(maxDocs))
-    : isPhoneTeacherStaffEmail(userEmail)
+    : isPhoneTeacherStaffEmail(userEmail) || isDeptCodeVirtualEmail(userEmail, 'education_training')
     ? query(
         collection(db, path),
         where('studentUid', '>=', 'stu_0'),
@@ -1333,12 +1387,16 @@ export function subscribeStudentResultsForStaff(
     }
   };
 
-  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+  if (
+    !isBootstrapped &&
+    (isPhoneTeacherStaffEmail(userEmail) || isDeptCodeVirtualEmail(userEmail, 'education_training'))
+  ) {
     let byStudent: StudentAnnualResult[] = [];
     let byTeacher: StudentAnnualResult[] = [];
+    let byDept: StudentAnnualResult[] = [];
     const emitMerged = () => {
       const map = new Map<string, StudentAnnualResult>();
-      for (const item of [...byStudent, ...byTeacher]) {
+      for (const item of [...byStudent, ...byTeacher, ...byDept]) {
         map.set(item.id, item);
       }
       onData(Array.from(map.values()).sort((a, b) => getMillis(b.updatedAt) - getMillis(a.updatedAt)));
@@ -1375,9 +1433,26 @@ export function subscribeStudentResultsForStaff(
       },
       emitError
     );
+    const unsubDept = onSnapshot(
+      query(
+        collection(db, path),
+        where('updatedByUid', '>=', 'dep_education_training__'),
+        where('updatedByUid', '<', 'dep_education_training__~'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        byDept = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentAnnualResult, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
     return () => {
       unsubStu();
       unsubTea();
+      unsubDept();
     };
   }
 
@@ -1686,6 +1761,7 @@ export function toStudentSession(account: StudentAccount): StudentSession {
     uid: account.id,
     phoneKey: account.phoneKey,
     phone: account.phone,
+    ...(account.username ? { username: account.username } : {}),
     firstName: account.firstName,
     fatherName: account.fatherName,
     grandfatherName: account.grandfatherName,
@@ -1698,6 +1774,53 @@ export function toStudentSession(account: StudentAccount): StudentSession {
     department: account.department,
     status: account.status,
   };
+}
+
+async function resolveAccountIdByIdentifier(
+  identifier: string,
+  expectedRole: 'student' | 'teacher' | 'parent'
+): Promise<{ accountId: string; byUsername: boolean }> {
+  const raw = (identifier || '').trim();
+  if (!raw) {
+    throw new Error('እባክዎ የተጠቃሚ ስም (Username) ወይም ስልክ ቁጥር ያስገቡ።');
+  }
+  const digitsOnly = raw.replace(/[^\d+]/g, '');
+  const looksLikePhone = /^\+?[0-9]{9,15}$/.test(digitsOnly) && !/[a-zA-Z_-]/.test(raw);
+  if (!looksLikePhone) {
+    const { usernameLower } = validateAndNormalizeUsername(raw);
+    const idxSnap = await getDoc(doc(db, 'usernameIndex', usernameToIndexId(usernameLower)));
+    if (idxSnap.exists()) {
+      const idx = idxSnap.data() as UsernameIndexEntry;
+      if (idx.role !== expectedRole) {
+        throw new Error('ይህ የተጠቃሚ ስም (Username) የዚህ ክፍል መለያ አይደለም። እባክዎ ትክክለኛውን መግቢያ ይጠቀሙ።');
+      }
+      return { accountId: idx.accountId, byUsername: true };
+    }
+    throw new Error('ይህ የተጠቃሚ ስም (Username) አልተመዘገበም። እባክዎ መጀመሪያ በመግቢያ ኮድ ይመዝገቡ።');
+  }
+  const phoneKey = normalizePhoneToKey(raw);
+  const prefix = expectedRole === 'student' ? 'stu' : expectedRole === 'teacher' ? 'tea' : 'par';
+  const coll =
+    expectedRole === 'student'
+      ? 'studentAccounts'
+      : expectedRole === 'teacher'
+      ? 'teacherAccounts'
+      : 'parentAccounts';
+  const byPhoneId = `${prefix}_${phoneKey}`;
+  const snap = await getDoc(doc(db, coll, byPhoneId));
+  if (snap.exists()) {
+    return { accountId: byPhoneId, byUsername: false };
+  }
+  if (/^[0-9]{9,15}$/.test(raw)) {
+    const idxSnap = await getDoc(doc(db, 'usernameIndex', usernameToIndexId(raw)));
+    if (idxSnap.exists()) {
+      const idx = idxSnap.data() as UsernameIndexEntry;
+      if (idx.role === expectedRole) {
+        return { accountId: idx.accountId, byUsername: true };
+      }
+    }
+  }
+  return { accountId: byPhoneId, byUsername: false };
 }
 
 export async function checkStudentPhoneExists(phone: string): Promise<{
@@ -1728,7 +1851,52 @@ export async function checkStudentPhoneExists(phone: string): Promise<{
   }
 }
 
+export async function checkRegistrationTransactionIdAvailable(rawTransactionId: string): Promise<{
+  available: boolean;
+  txKey: string;
+  displayTxId: string;
+  reasonAm?: string;
+}> {
+  const displayTxId = sanitizeText(rawTransactionId, 64);
+  const txKey = normalizeTransactionIdKey(displayTxId);
+  try {
+    const [regSnap, paySnap] = await Promise.all([
+      getDoc(doc(db, 'registrationTxLocks', txKey)),
+      getDoc(doc(db, 'paymentTransactionLocks', txKey)),
+    ]);
+    if (regSnap.exists()) {
+      return {
+        available: false,
+        txKey,
+        displayTxId,
+        reasonAm:
+          'ይህ የTransaction ID ቁጥር አስቀድሞ ለሌላ የተማሪ ምዝገባ ጥቅም ላይ ውሏል። እባክዎ ትክክለኛ አዲስ የክፍያ Transaction ID ያስገቡ።',
+      };
+    }
+    if (paySnap.exists()) {
+      return {
+        available: false,
+        txKey,
+        displayTxId,
+        reasonAm:
+          'ይህ የTransaction ID ቁጥር አስቀድሞ ለወርሃዊ ክፍያ ጥቅም ላይ ውሏል። እባክዎ የምዝገባውን አዲስ Transaction ID ያስገቡ።',
+      };
+    }
+    return { available: true, txKey, displayTxId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `registrationTxLocks/${txKey}`);
+    return { available: false, txKey, displayTxId };
+  }
+}
+
 export async function registerStudentAccount(input: {
+  accessCode?: string;
+  registrationPayment?: {
+    transactionId: string;
+    paymentChannel: string;
+    feeAmountEtb: number;
+  };
+  username?: string;
   phone: string;
   password: string;
   firstName: string;
@@ -1745,66 +1913,227 @@ export async function registerStudentAccount(input: {
 }): Promise<StudentAccount> {
   const clean = validateStudentAccountPayload({
     ...input,
+    requireUsername: false,
     department: input.department ?? 'general',
   });
-  const accountId = `stu_${clean.phoneKey}`;
-  const path = `studentAccounts/${accountId}`;
+  const username = clean.username;
+  const usernameLower = clean.usernameLower;
+  const hasUsername = Boolean(username && usernameLower);
+  const trimmedCode = (input.accessCode || '').trim();
+  const isAccessCodeMode = Boolean(trimmedCode);
 
-  try {
-    const docRef = doc(db, 'studentAccounts', accountId);
-    let existing;
-    try {
-      existing = await getDocFromServer(docRef);
-    } catch {
-      existing = await getDoc(docRef);
-    }
-    if (existing.exists()) {
-      throw new Error('ይህ የስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('አስቀድሞ ተመዝግቧል')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.GET, path);
+  let codeId: string | undefined;
+  let regTxId: string | undefined;
+  let regTxKey: string | undefined;
+  let regChannel: PaymentSubmissionChannel | undefined;
+  let regFeeEtb: number | undefined;
+
+  if (isAccessCodeMode) {
+    const resolved = await getAccessCodeDocId(trimmedCode);
+    codeId = resolved.codeId;
+  } else if (input.registrationPayment?.transactionId?.trim()) {
+    regTxId = sanitizeText(input.registrationPayment.transactionId, 64);
+    regTxKey = normalizeTransactionIdKey(regTxId);
+    const rawChan = sanitizeText(input.registrationPayment.paymentChannel || 'cbe_bank', 24);
+    regChannel = (
+      rawChan === 'telebirr' ||
+      rawChan === 'cbe_bank' ||
+      rawChan === 'cbe_birr' ||
+      rawChan === 'abyssinia_bank' ||
+      rawChan === 'other'
+        ? rawChan
+        : 'cbe_bank'
+    );
+    regFeeEtb = Math.max(0, Math.round(Number(input.registrationPayment.feeAmountEtb || 0) * 100) / 100);
+  } else {
+    throw new Error('ለመመዝገብ የክፍያ Transaction ID ወይም የአስተዳዳሪ ኮድ ማስገባት አለብዎት።');
   }
+
+  const accountId = `stu_${clean.phoneKey}`;
+  const indexId = usernameLower ? usernameToIndexId(usernameLower) : null;
+  const path = `studentAccounts/${accountId}`;
 
   const passwordSalt = generateRandomSalt();
   const passwordHash = await hashStudentPassword(passwordSalt, clean.phoneKey, input.password);
 
-  const docData = {
-    phoneKey: clean.phoneKey,
-    phone: clean.phone,
-    passwordSalt,
-    passwordHash,
-    firstName: clean.firstName,
-    fatherName: clean.fatherName,
-    grandfatherName: clean.grandfatherName,
-    fullName: clean.fullName,
-    baptismalName: clean.baptismalName,
-    gender: clean.gender,
-    age: clean.age,
-    ageGroup: clean.ageGroup,
-    studyMode: clean.studyMode,
-    department: clean.department,
-    notes: clean.notes,
-    profile: clean.profile,
-    status: 'pending' as StudentAccountStatus,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+  let finalStatus: StudentAccountStatus = 'pending';
 
   try {
-    await setDoc(doc(db, 'studentAccounts', accountId), docData);
+    await runTransaction(db, async (tx) => {
+      const idxRef = indexId ? doc(db, 'usernameIndex', indexId) : null;
+      const accRef = doc(db, 'studentAccounts', accountId);
+      const dirRef = doc(db, 'studentDirectory', accountId);
+
+      if (isAccessCodeMode && codeId) {
+        const codeRef = doc(db, 'accessCodes', codeId);
+        const [codeSnap, idxSnap, accSnap] = await Promise.all([
+          tx.get(codeRef),
+          idxRef ? tx.get(idxRef) : Promise.resolve(null),
+          tx.get(accRef),
+        ]);
+
+        if (!codeSnap.exists()) {
+          throw new Error('ያስገቡት የተማሪ መመዝገቢያ ኮድ አልተገኘም። እባክዎ ከአስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።');
+        }
+        const codeData = codeSnap.data() as Omit<RegistrationAccessCode, 'id'>;
+        if (codeData.role !== 'student') {
+          throw new Error('ይህ ኮድ ለተማሪ ምዝገባ አይደለም።');
+        }
+        if (codeData.status !== 'active' || codeData.usedCount >= codeData.maxUses) {
+          throw new Error('ይህ የመመዝገቢያ ኮድ ታግዷል ወይም የአጠቃቀም ገደቡ አልቋል።');
+        }
+        if (accSnap.exists()) {
+          throw new Error('ይህ የስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
+        }
+        if (idxSnap && idxSnap.exists()) {
+          throw new Error('ይህ የተጠቃሚ ስም (Username) አስቀድሞ ተይዟል። እባክዎ ሌላ ስም ይምረጡ ወይም ባዶ ይተዉት።');
+        }
+
+        finalStatus = codeData.autoApprove ? 'approved' : 'pending';
+        const nextUsed = codeData.usedCount + 1;
+        const nextCodeStatus: AccessCodeStatus =
+          nextUsed >= codeData.maxUses ? 'exhausted' : 'active';
+
+        tx.set(accRef, {
+          phoneKey: clean.phoneKey,
+          phone: clean.phone,
+          ...(hasUsername ? { username, usernameLower } : {}),
+          accessCodeId: codeId,
+          passwordSalt,
+          passwordHash,
+          firstName: clean.firstName,
+          fatherName: clean.fatherName,
+          grandfatherName: clean.grandfatherName,
+          fullName: clean.fullName,
+          baptismalName: clean.baptismalName,
+          gender: clean.gender,
+          age: clean.age,
+          ageGroup: clean.ageGroup,
+          studyMode: clean.studyMode,
+          department: clean.department,
+          notes: clean.notes,
+          profile: clean.profile,
+          status: finalStatus,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (idxRef && hasUsername && usernameLower) {
+          tx.set(idxRef, {
+            usernameLower,
+            role: 'student' as AccessCodeRole,
+            department: '',
+            accountId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.update(codeRef, {
+          usedCount: nextUsed,
+          status: nextCodeStatus,
+          lastUsedByUid: accountId,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (finalStatus === 'approved') {
+          const cleanDir = validateStudentDirectoryPayload({
+            studentUid: accountId,
+            fullName: clean.fullName,
+            baptismalName: clean.baptismalName,
+            classLevel: normalizeClassLevel(clean.ageGroup),
+            studyMode: clean.studyMode,
+            department: clean.department,
+            status: 'approved',
+          });
+          tx.set(dirRef, {
+            ...cleanDir,
+            updatedByUid: accountId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else if (regTxKey && regTxId && regChannel) {
+        const regTxRef = doc(db, 'registrationTxLocks', regTxKey);
+        const payTxRef = doc(db, 'paymentTransactionLocks', regTxKey);
+        const [regTxSnap, payTxSnap, idxSnap, accSnap] = await Promise.all([
+          tx.get(regTxRef),
+          tx.get(payTxRef),
+          idxRef ? tx.get(idxRef) : Promise.resolve(null),
+          tx.get(accRef),
+        ]);
+
+        if (regTxSnap.exists() || payTxSnap.exists()) {
+          throw new Error(
+            'ይህ የTransaction ID ቁጥር አስቀድሞ ጥቅም ላይ ውሏል። እባክዎ ትክክለኛ አዲስ የክፍያ Transaction ID ያስገቡ።'
+          );
+        }
+        if (accSnap.exists()) {
+          throw new Error('ይህ የስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
+        }
+        if (idxSnap && idxSnap.exists()) {
+          throw new Error('ይህ የተጠቃሚ ስም (Username) አስቀድሞ ተይዟል። እባክዎ ሌላ ስም ይምረጡ ወይም ባዶ ይተዉት።');
+        }
+
+        finalStatus = 'pending';
+
+        tx.set(accRef, {
+          phoneKey: clean.phoneKey,
+          phone: clean.phone,
+          ...(hasUsername ? { username, usernameLower } : {}),
+          passwordSalt,
+          passwordHash,
+          firstName: clean.firstName,
+          fatherName: clean.fatherName,
+          grandfatherName: clean.grandfatherName,
+          fullName: clean.fullName,
+          baptismalName: clean.baptismalName,
+          gender: clean.gender,
+          age: clean.age,
+          ageGroup: clean.ageGroup,
+          studyMode: clean.studyMode,
+          department: clean.department,
+          notes: clean.notes,
+          profile: clean.profile,
+          registrationTxId: regTxId,
+          registrationTxKey: regTxKey,
+          registrationPaymentChannel: regChannel,
+          registrationFeeEtb: regFeeEtb ?? 0,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(regTxRef, {
+          txKey: regTxKey,
+          accountId,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (idxRef && hasUsername && usernameLower) {
+          tx.set(idxRef, {
+            usernameLower,
+            role: 'student' as AccessCodeRole,
+            department: '',
+            accountId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
   } catch (error) {
-    try {
-      const serverSnap = await getDocFromServer(doc(db, 'studentAccounts', accountId));
-      if (serverSnap.exists()) {
-        throw new Error('ይህ የስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
-      }
-    } catch (recheckErr) {
-      if (recheckErr instanceof Error && recheckErr.message.includes('አስቀድሞ ተመዝግቧል')) {
-        throw recheckErr;
-      }
+    if (
+      error instanceof Error &&
+      (error.message.includes('አስቀድሞ') ||
+        error.message.includes('ኮድ') ||
+        error.message.includes('ተጠቃሚ ስም') ||
+        error.message.includes('Transaction ID') ||
+        error.message.includes('ገደቡ'))
+    ) {
+      throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1813,6 +2142,12 @@ export async function registerStudentAccount(input: {
     id: accountId,
     phoneKey: clean.phoneKey,
     phone: clean.phone,
+    ...(hasUsername ? { username, usernameLower } : {}),
+    ...(codeId ? { accessCodeId: codeId } : {}),
+    ...(regTxId ? { registrationTxId: regTxId } : {}),
+    ...(regTxKey ? { registrationTxKey: regTxKey } : {}),
+    ...(regChannel ? { registrationPaymentChannel: regChannel } : {}),
+    ...(regFeeEtb !== undefined ? { registrationFeeEtb: regFeeEtb } : {}),
     passwordSalt,
     passwordHash,
     firstName: clean.firstName,
@@ -1827,20 +2162,19 @@ export async function registerStudentAccount(input: {
     department: clean.department,
     notes: clean.notes,
     profile: clean.profile,
-    status: 'pending',
+    status: finalStatus,
   };
 }
 
-export async function loginStudentWithPhone(
-  phone: string,
+export async function loginStudentWithCredentials(
+  identifier: string,
   password: string,
   options?: { recordActivity?: boolean }
 ): Promise<StudentAccount> {
-  const phoneKey = normalizePhoneToKey(phone);
   if (!password || password.length < 1) {
     throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
   }
-  const accountId = `stu_${phoneKey}`;
+  const { accountId } = await resolveAccountIdByIdentifier(identifier, 'student');
   const path = `studentAccounts/${accountId}`;
 
   let snapData: Omit<StudentAccount, 'id'> | null = null;
@@ -1854,7 +2188,7 @@ export async function loginStudentWithPhone(
   }
 
   if (!snapData) {
-    throw new Error('ይህ የስልክ ቁጥር ገና አልተመዘገበም። እባክዎ መጀመሪያ «አዲስ ተማሪ ምዝገባ» የሚለውን ይምረጡ።');
+    throw new Error('ይህ መለያ ገና አልተመዘገበም። እባክዎ መጀመሪያ በአስተዳዳሪ ኮድ «አዲስ ተማሪ ምዝገባ» የሚለውን ይምረጡ።');
   }
 
   const computedHash = await hashStudentPassword(
@@ -1907,6 +2241,14 @@ export async function loginStudentWithPhone(
     id: accountId,
     ...snapData,
   };
+}
+
+export async function loginStudentWithPhone(
+  phone: string,
+  password: string,
+  options?: { recordActivity?: boolean }
+): Promise<StudentAccount> {
+  return loginStudentWithCredentials(phone, password, options);
 }
 
 export async function recordStudentSessionStart(accountId: string): Promise<void> {
@@ -2147,6 +2489,21 @@ export async function adminUpdateStudentAccount(
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        }
+
+        if (updates.status === 'approved' && acc.registrationTxKey) {
+          try {
+            const txLockRef = doc(db, 'registrationTxLocks', acc.registrationTxKey);
+            const txLockSnap = await getDoc(txLockRef);
+            if (txLockSnap.exists() && txLockSnap.data().status === 'pending') {
+              await updateDoc(txLockRef, {
+                status: 'approved',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } catch {
+            // Best-effort lock approval sync
+          }
         }
 
         if (prevAcc && prevAcc.status !== 'approved' && updates.status === 'approved') {
@@ -2496,7 +2853,12 @@ export async function adminBatchApproveStudents(accounts: StudentAccount[]): Pro
     const dirExistence = await Promise.all(
       slice.map(async (acc) => {
         const dirSnap = await getDoc(doc(db, 'studentDirectory', acc.id));
-        return dirSnap.exists();
+        const txLockExists = acc.registrationTxKey
+          ? await getDoc(doc(db, 'registrationTxLocks', acc.registrationTxKey))
+              .then((s) => s.exists() && s.data().status === 'pending')
+              .catch(() => false)
+          : false;
+        return { dirExists: dirSnap.exists(), approveTxLock: txLockExists };
       })
     );
 
@@ -2509,6 +2871,13 @@ export async function adminBatchApproveStudents(accounts: StudentAccount[]): Pro
         updatedAt: serverTimestamp(),
       });
 
+      if (acc.registrationTxKey && dirExistence[idx].approveTxLock) {
+        batch.update(doc(db, 'registrationTxLocks', acc.registrationTxKey), {
+          status: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       const cleanDir = validateStudentDirectoryPayload({
         studentUid: acc.id,
         fullName: acc.fullName,
@@ -2519,7 +2888,7 @@ export async function adminBatchApproveStudents(accounts: StudentAccount[]): Pro
         status: 'approved',
       });
       const dirRef = doc(db, 'studentDirectory', acc.id);
-      if (dirExistence[idx]) {
+      if (dirExistence[idx].dirExists) {
         batch.update(dirRef, {
           fullName: cleanDir.fullName,
           baptismalName: cleanDir.baptismalName,
@@ -2797,7 +3166,23 @@ export async function resubmitRejectedStudentAccount(
 export async function deleteStudentAccount(id: string) {
   const path = `studentAccounts/${id}`;
   try {
+    let registrationTxKey = '';
+    try {
+      const existingSnap = await getDoc(doc(db, 'studentAccounts', id));
+      if (existingSnap.exists()) {
+        registrationTxKey = String(existingSnap.data().registrationTxKey || '');
+      }
+    } catch {
+      // Best-effort lookup for cleanup
+    }
     await deleteDoc(doc(db, 'studentAccounts', id));
+    if (registrationTxKey) {
+      try {
+        await deleteDoc(doc(db, 'registrationTxLocks', registrationTxKey));
+      } catch {
+        // Best-effort TX lock cleanup
+      }
+    }
     const dirSnap = await getDoc(doc(db, 'studentDirectory', id));
     if (dirSnap.exists()) {
       await deleteDoc(doc(db, 'studentDirectory', id));
@@ -3219,10 +3604,13 @@ export function subscribeDeptStudentNotifications(
   const path = 'studentNotifications';
   const isPhoneTeacher = /^tea_[0-9]{9,15}$/.test(authorId);
   const isPhoneStudent = /^stu_[0-9]{9,15}$/.test(authorId);
+  const isDeptCodeAuthor = /^dep_[a-z_]+__[a-z0-9_-]{3,32}$/.test(authorId);
   const q = isPhoneTeacher
     ? query(collection(db, path), where('authorId', '>=', 'tea_0'), where('authorId', '<', 'tea_:'))
     : isPhoneStudent
     ? query(collection(db, path), where('authorId', '>=', 'stu_0'), where('authorId', '<', 'stu_:'))
+    : isDeptCodeAuthor
+    ? query(collection(db, path), where('authorId', '>=', 'dep_'), where('authorId', '<', 'deq_'))
     : query(collection(db, path), where('authorId', '==', authorId));
   return onSnapshot(
     q,
@@ -3232,7 +3620,7 @@ export function subscribeDeptStudentNotifications(
           id: d.id,
           ...(d.data() as Omit<StudentNotification, 'id'>),
         }))
-        .filter((item) => (!isPhoneTeacher && !isPhoneStudent) || item.authorId === authorId)
+        .filter((item) => (!isPhoneTeacher && !isPhoneStudent && !isDeptCodeAuthor) || item.authorId === authorId)
         .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
       onData(items);
     },
@@ -3474,7 +3862,8 @@ export function subscribeDeptAttendance(
   maxDocs = 500
 ) {
   const path = 'attendance';
-  const usePhoneTeacherQuery = !isBootstrapped && isPhoneTeacherStaffEmail(staffEmail);
+  const usePhoneTeacherQuery =
+    !isBootstrapped && (isPhoneTeacherStaffEmail(staffEmail) || isDeptCodeVirtualEmail(staffEmail, dept));
   const q = isBootstrapped
     ? query(collection(db, path), where('department', '==', dept), limit(maxDocs))
     : usePhoneTeacherQuery
@@ -4524,6 +4913,13 @@ export function subscribeCertificatesForStaff(
   const path = 'studentCertificates';
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs))
+    : isDeptCodeVirtualEmail(userEmail, 'education_training')
+    ? query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      )
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
   return onSnapshot(
     q,
@@ -4735,12 +5131,16 @@ export function subscribeAssignmentsForStaff(
     }
   };
 
-  if (!isBootstrapped && isPhoneTeacherStaffEmail(userEmail)) {
+  if (
+    !isBootstrapped &&
+    (isPhoneTeacherStaffEmail(userEmail) || isDeptCodeVirtualEmail(userEmail, 'education_training'))
+  ) {
     let teacherDocs: Assignment[] = [];
+    let deptDocs: Assignment[] = [];
     let openDocs: Assignment[] = [];
     const emitMerged = () => {
       const map = new Map<string, Assignment>();
-      for (const item of [...teacherDocs, ...openDocs]) {
+      for (const item of [...teacherDocs, ...deptDocs, ...openDocs]) {
         map.set(item.id, item);
       }
       onData(Array.from(map.values()).sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt)));
@@ -4761,6 +5161,22 @@ export function subscribeAssignmentsForStaff(
       },
       emitError
     );
+    const unsubDept = onSnapshot(
+      query(
+        collection(db, path),
+        where('authorId', '>=', 'dep_education_training__'),
+        where('authorId', '<', 'dep_education_training__~'),
+        limit(maxDocs)
+      ),
+      (snapshot) => {
+        deptDocs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Assignment, 'id'>),
+        }));
+        emitMerged();
+      },
+      emitError
+    );
     const unsubOpen = onSnapshot(
       query(collection(db, path), where('status', '==', 'open'), limit(maxDocs)),
       (snapshot) => {
@@ -4774,6 +5190,7 @@ export function subscribeAssignmentsForStaff(
     );
     return () => {
       unsubTea();
+      unsubDept();
       unsubOpen();
     };
   }
@@ -5121,6 +5538,13 @@ export function subscribeContributionsForStaff(
   const path = 'memberContributions';
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs))
+    : isDeptCodeVirtualEmail(userEmail, 'finance_property')
+    ? query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      )
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
   return onSnapshot(
     q,
@@ -5236,6 +5660,13 @@ export function subscribeExpensesForStaff(
   const path = 'schoolExpenses';
   const q = isBootstrapped
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs))
+    : isDeptCodeVirtualEmail(userEmail, 'finance_property')
+    ? query(
+        collection(db, path),
+        where('recordedByUid', '>=', 'dep_finance_property__'),
+        where('recordedByUid', '<', 'dep_finance_property__~'),
+        limit(maxDocs)
+      )
     : query(collection(db, path), where('staffEmails', 'array-contains', userEmail), limit(maxDocs));
   return onSnapshot(
     q,
@@ -5798,6 +6229,7 @@ export function toTeacherSession(account: TeacherAccount): TeacherSession {
     uid: account.id,
     phoneKey: account.phoneKey,
     phone: account.phone,
+    ...(account.username ? { username: account.username } : {}),
     firstName: account.firstName,
     fatherName: account.fatherName,
     grandfatherName: account.grandfatherName,
@@ -5830,6 +6262,8 @@ export async function checkTeacherPhoneExists(phone: string): Promise<boolean> {
 }
 
 export async function registerTeacherAccount(input: {
+  accessCode: string;
+  username: string;
   phone: string;
   password: string;
   firstName: string;
@@ -5848,62 +6282,109 @@ export async function registerTeacherAccount(input: {
   assignedSubjects: AnnualSubjectKey[];
   notes: string;
 }): Promise<TeacherAccount> {
-  const clean = validateTeacherAccountPayload(input);
+  const clean = validateTeacherAccountPayload({
+    ...input,
+    requireUsername: true,
+  });
+  const username = clean.username!;
+  const usernameLower = clean.usernameLower!;
+  const { codeId } = await getAccessCodeDocId(input.accessCode);
   const accountId = `tea_${clean.phoneKey}`;
+  const indexId = usernameToIndexId(usernameLower);
   const path = `teacherAccounts/${accountId}`;
-
-  try {
-    const existingSnap = await getDocFromServer(doc(db, 'teacherAccounts', accountId));
-    if (existingSnap.exists()) {
-      throw new Error('ይህ የስልክ ቁጥር አስቀድሞ በመምህርነት ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('አስቀድሞ በመምህርነት ተመዝግቧል')) {
-      throw err;
-    }
-  }
 
   const passwordSalt = generateRandomSalt();
   const passwordHash = await hashTeacherPassword(passwordSalt, clean.phoneKey, input.password);
-
-  const docData = {
-    phoneKey: clean.phoneKey,
-    phone: clean.phone,
-    passwordSalt,
-    passwordHash,
-    firstName: clean.firstName,
-    fatherName: clean.fatherName,
-    grandfatherName: clean.grandfatherName,
-    fullName: clean.fullName,
-    baptismalName: clean.baptismalName,
-    gender: clean.gender,
-    age: clean.age,
-    educationLevel: clean.educationLevel,
-    specialization: clean.specialization,
-    experienceYears: clean.experienceYears,
-    previousServiceChurch: clean.previousServiceChurch,
-    email: clean.email,
-    address: clean.address,
-    assignedClasses: clean.assignedClasses,
-    assignedSubjects: clean.assignedSubjects,
-    notes: clean.notes,
-    status: 'pending' as TeacherAccountStatus,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+  let finalStatus: TeacherAccountStatus = 'pending';
 
   try {
-    await setDoc(doc(db, 'teacherAccounts', accountId), docData);
+    await runTransaction(db, async (tx) => {
+      const codeRef = doc(db, 'accessCodes', codeId);
+      const idxRef = doc(db, 'usernameIndex', indexId);
+      const accRef = doc(db, 'teacherAccounts', accountId);
+
+      const [codeSnap, idxSnap, accSnap] = await Promise.all([
+        tx.get(codeRef),
+        tx.get(idxRef),
+        tx.get(accRef),
+      ]);
+
+      if (!codeSnap.exists()) {
+        throw new Error('ያስገቡት የመምህር መመዝገቢያ ኮድ አልተገኘም። እባክዎ ከአስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።');
+      }
+      const codeData = codeSnap.data() as Omit<RegistrationAccessCode, 'id'>;
+      if (codeData.role !== 'teacher') {
+        throw new Error('ይህ ኮድ ለመምህር ምዝገባ አይደለም።');
+      }
+      if (codeData.status !== 'active' || codeData.usedCount >= codeData.maxUses) {
+        throw new Error('ይህ የመመዝገቢያ ኮድ ታግዷል ወይም የአጠቃቀም ገደቡ አልቋል።');
+      }
+      if (accSnap.exists()) {
+        throw new Error('ይህ የስልክ ቁጥር አስቀድሞ በመምህርነት ተመዝግቧል። እባክዎ በተጠቃሚ ስምዎ (Username) እና በይለፍ ቃልዎ ይግቡ።');
+      }
+      if (idxSnap.exists()) {
+        throw new Error('ይህ የተጠቃሚ ስም (Username) አስቀድሞ ተይዟል። እባክዎ ሌላ ስም ይምረጡ።');
+      }
+
+      finalStatus = codeData.autoApprove ? 'approved' : 'pending';
+      const nextUsed = codeData.usedCount + 1;
+      const nextCodeStatus: AccessCodeStatus =
+        nextUsed >= codeData.maxUses ? 'exhausted' : 'active';
+
+      tx.set(accRef, {
+        phoneKey: clean.phoneKey,
+        phone: clean.phone,
+        username,
+        usernameLower,
+        accessCodeId: codeId,
+        passwordSalt,
+        passwordHash,
+        firstName: clean.firstName,
+        fatherName: clean.fatherName,
+        grandfatherName: clean.grandfatherName,
+        fullName: clean.fullName,
+        baptismalName: clean.baptismalName,
+        gender: clean.gender,
+        age: clean.age,
+        educationLevel: clean.educationLevel,
+        specialization: clean.specialization,
+        experienceYears: clean.experienceYears,
+        previousServiceChurch: clean.previousServiceChurch,
+        email: clean.email,
+        address: clean.address,
+        assignedClasses: clean.assignedClasses,
+        assignedSubjects: clean.assignedSubjects,
+        notes: clean.notes,
+        status: finalStatus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(idxRef, {
+        usernameLower,
+        role: 'teacher' as AccessCodeRole,
+        department: '',
+        accountId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(codeRef, {
+        usedCount: nextUsed,
+        status: nextCodeStatus,
+        lastUsedByUid: accountId,
+        updatedAt: serverTimestamp(),
+      });
+    });
   } catch (error) {
-    try {
-      const serverSnap = await getDocFromServer(doc(db, 'teacherAccounts', accountId));
-      if (serverSnap.exists()) {
-        throw new Error('ይህ የስልክ ቁጥር አስቀድሞ በመምህርነት ተመዝግቧል። እባክዎ በስልክ ቁጥርዎ እና በይለፍ ቃልዎ ይግቡ።');
-      }
-    } catch (recheckErr) {
-      if (recheckErr instanceof Error && recheckErr.message.includes('አስቀድሞ በመምህርነት ተመዝግቧል')) {
-        throw recheckErr;
-      }
+    if (
+      error instanceof Error &&
+      (error.message.includes('አስቀድሞ') ||
+        error.message.includes('ኮድ') ||
+        error.message.includes('ተጠቃሚ ስም') ||
+        error.message.includes('ገደቡ'))
+    ) {
+      throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -5912,6 +6393,9 @@ export async function registerTeacherAccount(input: {
     id: accountId,
     phoneKey: clean.phoneKey,
     phone: clean.phone,
+    username,
+    usernameLower,
+    accessCodeId: codeId,
     passwordSalt,
     passwordHash,
     firstName: clean.firstName,
@@ -5930,19 +6414,18 @@ export async function registerTeacherAccount(input: {
     assignedClasses: clean.assignedClasses,
     assignedSubjects: clean.assignedSubjects,
     notes: clean.notes,
-    status: 'pending',
+    status: finalStatus,
   };
 }
 
-export async function loginTeacherWithPhone(
-  phone: string,
+export async function loginTeacherWithCredentials(
+  identifier: string,
   password: string
 ): Promise<TeacherAccount> {
-  const phoneKey = normalizePhoneToKey(phone);
   if (!password || password.length < 1) {
     throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
   }
-  const accountId = `tea_${phoneKey}`;
+  const { accountId } = await resolveAccountIdByIdentifier(identifier, 'teacher');
   const path = `teacherAccounts/${accountId}`;
 
   let snapData: Omit<TeacherAccount, 'id'> | null = null;
@@ -5956,7 +6439,7 @@ export async function loginTeacherWithPhone(
   }
 
   if (!snapData) {
-    throw new Error('ይህ የስልክ ቁጥር ገና በመምህርነት አልተመዘገበም። እባክዎ ዋናውን አስተዳዳሪ ያነጋግሩ።');
+    throw new Error('ይህ የመምህር መለያ ገና አልተመዘገበም። እባክዎ መጀመሪያ በአስተዳዳሪ ኮድ ይመዝገቡ።');
   }
 
   const computedHash = await hashTeacherPassword(
@@ -5972,6 +6455,13 @@ export async function loginTeacherWithPhone(
     id: accountId,
     ...snapData,
   };
+}
+
+export async function loginTeacherWithPhone(
+  phone: string,
+  password: string
+): Promise<TeacherAccount> {
+  return loginTeacherWithCredentials(phone, password);
 }
 
 export function subscribeTeacherAccountById(
@@ -6869,17 +7359,31 @@ export async function deleteServiceRosterEntry(rosterId: string) {
 export function subscribePropertyItems(
   onData: (items: PropertyItem[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 300
+  maxDocs = 300,
+  options?: { staffEmail?: string; isBootstrapped?: boolean }
 ) {
   const path = 'propertyItems';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  const useDeptCodeQuery =
+    Boolean(options?.staffEmail) &&
+    !options?.isBootstrapped &&
+    isDeptCodeVirtualEmail(options?.staffEmail || '', 'finance_property');
+  const q = useDeptCodeQuery
+    ? query(
+        collection(db, path),
+        where('authorId', '>=', 'dep_finance_property__'),
+        where('authorId', '<', 'dep_finance_property__~'),
+        limit(maxDocs)
+      )
+    : query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: PropertyItem[] = snapshot.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<PropertyItem, 'id'>),
-      }));
+      const items: PropertyItem[] = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<PropertyItem, 'id'>),
+        }))
+        .sort((a, b) => getMillis(b.createdAt) - getMillis(a.createdAt));
       onData(items);
     },
     (error) => {
@@ -6977,17 +7481,31 @@ export async function deletePropertyItem(itemId: string) {
 export function subscribePropertyLoans(
   onData: (items: PropertyLoan[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 400
+  maxDocs = 400,
+  options?: { staffEmail?: string; isBootstrapped?: boolean }
 ) {
   const path = 'propertyLoans';
-  const q = query(collection(db, path), orderBy('borrowDate', 'desc'), limit(maxDocs));
+  const useDeptCodeQuery =
+    Boolean(options?.staffEmail) &&
+    !options?.isBootstrapped &&
+    isDeptCodeVirtualEmail(options?.staffEmail || '', 'finance_property');
+  const q = useDeptCodeQuery
+    ? query(
+        collection(db, path),
+        where('recordedByUid', '>=', 'dep_finance_property__'),
+        where('recordedByUid', '<', 'dep_finance_property__~'),
+        limit(maxDocs)
+      )
+    : query(collection(db, path), orderBy('borrowDate', 'desc'), limit(maxDocs));
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: PropertyLoan[] = snapshot.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<PropertyLoan, 'id'>),
-      }));
+      const items: PropertyLoan[] = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<PropertyLoan, 'id'>),
+        }))
+        .sort((a, b) => b.borrowDate.localeCompare(a.borrowDate));
       onData(items);
     },
     (error) => {
@@ -7985,10 +8503,22 @@ export function subscribeStudentPaymentSubmissions(
 export function subscribeFinancePaymentSubmissions(
   onData: (items: StudentPaymentSubmission[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 300
+  maxDocs = 300,
+  options?: { staffEmail?: string; isBootstrapped?: boolean }
 ) {
   const path = 'paymentSubmissions';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  const useDeptCodeQuery =
+    Boolean(options?.staffEmail) &&
+    !options?.isBootstrapped &&
+    isDeptCodeVirtualEmail(options?.staffEmail || '', 'finance_property');
+  const q = useDeptCodeQuery
+    ? query(
+        collection(db, path),
+        where('studentUid', '>=', 'stu_0'),
+        where('studentUid', '<', 'stu_:'),
+        limit(maxDocs)
+      )
+    : query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -8127,7 +8657,7 @@ export async function approvePaymentSubmission(input: {
   );
   const staffEmails = Array.from(
     new Set(
-      [BOOTSTRAPPED_ADMIN_EMAIL, ...(Array.isArray(input.staffEmails) ? input.staffEmails : [])]
+      [...(Array.isArray(input.staffEmails) ? input.staffEmails : []), BOOTSTRAPPED_ADMIN_EMAIL]
         .map((e) => sanitizeText(e, 160).toLowerCase())
         .filter((e) => e.length >= 5)
     )
@@ -8136,7 +8666,7 @@ export async function approvePaymentSubmission(input: {
   const seq = String((input.existingContributionsCount || 0) + 1).padStart(4, '0');
   const tail = String(Date.now()).slice(-3);
   const receiptNumber = `DTKM-REC-${seq}${tail}`;
-  const paidDate = new Date().toISOString().slice(0, 10);
+  const paidDate = getTodayIsoDate();
   const contribNotes = sanitizeText(
     `Transaction ID: ${submission.transactionId}${reviewerNote ? ` · ${reviewerNote}` : ''}`,
     LIMITS.contribution.notesMax
@@ -8260,7 +8790,7 @@ export async function rejectPaymentSubmission(input: {
   );
   const staffEmails = Array.from(
     new Set(
-      [BOOTSTRAPPED_ADMIN_EMAIL, ...(Array.isArray(input.staffEmails) ? input.staffEmails : [])]
+      [...(Array.isArray(input.staffEmails) ? input.staffEmails : []), BOOTSTRAPPED_ADMIN_EMAIL]
         .map((e) => sanitizeText(e, 160).toLowerCase())
         .filter((e) => e.length >= 5)
     )
@@ -9116,6 +9646,7 @@ export function toParentSession(account: ParentAccount): ParentSession {
     uid: account.id,
     phoneKey: account.phoneKey,
     phone: account.phone,
+    ...(account.username ? { username: account.username } : {}),
     fullName: account.fullName,
     relationship: account.relationship,
     email: account.email || '',
@@ -9127,6 +9658,8 @@ export function toParentSession(account: ParentAccount): ParentSession {
 }
 
 export async function registerParentAccount(input: {
+  accessCode: string;
+  username: string;
   phone: string;
   password: string;
   fullName: string;
@@ -9136,16 +9669,16 @@ export async function registerParentAccount(input: {
   childPhone: string;
   childPin: string;
 }): Promise<{ parent: ParentAccount; child: StudentAccount }> {
-  // Verify the child first via their registered phone + PIN
+  // Verify the child first via their registered username/phone + PIN
   let childAccount: StudentAccount;
   try {
-    childAccount = await loginStudentWithPhone(input.childPhone, input.childPin, {
+    childAccount = await loginStudentWithCredentials(input.childPhone, input.childPin, {
       recordActivity: false,
     });
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : '';
     if (rawMsg.includes('አልተመዘገበም')) {
-      throw new Error('የልጅዎ ስልክ ቁጥር በተማሪነት አልተመዘገበም። እባክዎ ትክክለኛውን የተማሪ ስልክ ቁጥር ያስገቡ።');
+      throw new Error('የልጅዎ መለያ በተማሪነት አልተመዘገበም። እባክዎ ትክክለኛውን የተማሪ ስልክ ወይም የተጠቃሚ ስም ያስገቡ።');
     }
     if (rawMsg.includes('የይለፍ ቃል')) {
       throw new Error('የልጅዎ የይለፍ ቃል (PIN) ትክክል አይደለም። ከልጅዎ ጋር በመነጋገር ትክክለኛውን PIN ያስገቡ።');
@@ -9156,6 +9689,8 @@ export async function registerParentAccount(input: {
   const clean = validateParentAccountPayload({
     phone: input.phone,
     password: input.password,
+    username: input.username,
+    requireUsername: true,
     fullName: input.fullName,
     relationship: input.relationship,
     email: input.email,
@@ -9164,52 +9699,97 @@ export async function registerParentAccount(input: {
     requirePassword: true,
   });
 
+  const username = clean.username!;
+  const usernameLower = clean.usernameLower!;
+  const { codeId } = await getAccessCodeDocId(input.accessCode);
   const accountId = `par_${clean.phoneKey}`;
+  const indexId = usernameToIndexId(usernameLower);
   const path = `parentAccounts/${accountId}`;
-
-  try {
-    const docRef = doc(db, 'parentAccounts', accountId);
-    let existing;
-    try {
-      existing = await getDocFromServer(docRef);
-    } catch {
-      existing = await getDoc(docRef);
-    }
-    if (existing.exists()) {
-      throw new Error(
-        'ይህ የወላጅ ስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ «የወላጅ መግቢያ» የሚለውን በመምረጥ ይግቡ።'
-      );
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('አስቀድሞ ተመዝግቧል')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.GET, path);
-  }
 
   const passwordSalt = generateRandomSalt();
   const passwordHash = await hashStudentPassword(passwordSalt, clean.phoneKey, input.password);
   const nowMs = Date.now();
 
-  const docData = {
-    phoneKey: clean.phoneKey,
-    phone: clean.phone,
-    passwordSalt,
-    passwordHash,
-    fullName: clean.fullName,
-    relationship: clean.relationship,
-    ...(clean.email ? { email: clean.email } : {}),
-    ...(clean.notes ? { notes: clean.notes } : {}),
-    linkedStudentUids: clean.linkedStudentUids,
-    status: 'active' as const,
-    lastLoginAtMs: nowMs,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
   try {
-    await setDoc(doc(db, 'parentAccounts', accountId), docData);
+    await runTransaction(db, async (tx) => {
+      const codeRef = doc(db, 'accessCodes', codeId);
+      const idxRef = doc(db, 'usernameIndex', indexId);
+      const accRef = doc(db, 'parentAccounts', accountId);
+
+      const [codeSnap, idxSnap, accSnap] = await Promise.all([
+        tx.get(codeRef),
+        tx.get(idxRef),
+        tx.get(accRef),
+      ]);
+
+      if (!codeSnap.exists()) {
+        throw new Error('ያስገቡት የወላጅ መመዝገቢያ ኮድ አልተገኘም። እባክዎ ከአስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።');
+      }
+      const codeData = codeSnap.data() as Omit<RegistrationAccessCode, 'id'>;
+      if (codeData.role !== 'parent') {
+        throw new Error('ይህ ኮድ ለወላጅ ምዝገባ አይደለም።');
+      }
+      if (codeData.status !== 'active' || codeData.usedCount >= codeData.maxUses) {
+        throw new Error('ይህ የመመዝገቢያ ኮድ ታግዷል ወይም የአጠቃቀም ገደቡ አልቋል።');
+      }
+      if (accSnap.exists()) {
+        throw new Error(
+          'ይህ የወላጅ ስልክ ቁጥር አስቀድሞ ተመዝግቧል። እባክዎ «የወላጅ መግቢያ» የሚለውን በመምረጥ ይግቡ።'
+        );
+      }
+      if (idxSnap.exists()) {
+        throw new Error('ይህ የተጠቃሚ ስም (Username) አስቀድሞ ተይዟል። እባክዎ ሌላ ስም ይምረጡ።');
+      }
+
+      const nextUsed = codeData.usedCount + 1;
+      const nextCodeStatus: AccessCodeStatus =
+        nextUsed >= codeData.maxUses ? 'exhausted' : 'active';
+
+      tx.set(accRef, {
+        phoneKey: clean.phoneKey,
+        phone: clean.phone,
+        username,
+        usernameLower,
+        accessCodeId: codeId,
+        passwordSalt,
+        passwordHash,
+        fullName: clean.fullName,
+        relationship: clean.relationship,
+        ...(clean.email ? { email: clean.email } : {}),
+        ...(clean.notes ? { notes: clean.notes } : {}),
+        linkedStudentUids: clean.linkedStudentUids,
+        status: 'active' as const,
+        lastLoginAtMs: nowMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(idxRef, {
+        usernameLower,
+        role: 'parent' as AccessCodeRole,
+        department: '',
+        accountId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(codeRef, {
+        usedCount: nextUsed,
+        status: nextCodeStatus,
+        lastUsedByUid: accountId,
+        updatedAt: serverTimestamp(),
+      });
+    });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('አስቀድሞ') ||
+        error.message.includes('ኮድ') ||
+        error.message.includes('ተጠቃሚ ስም') ||
+        error.message.includes('ገደቡ'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
@@ -9218,6 +9798,9 @@ export async function registerParentAccount(input: {
       id: accountId,
       phoneKey: clean.phoneKey,
       phone: clean.phone,
+      username,
+      usernameLower,
+      accessCodeId: codeId,
       passwordSalt,
       passwordHash,
       fullName: clean.fullName,
@@ -9232,15 +9815,14 @@ export async function registerParentAccount(input: {
   };
 }
 
-export async function loginParentWithPhone(
-  phone: string,
+export async function loginParentWithCredentials(
+  identifier: string,
   password: string
 ): Promise<ParentAccount> {
-  const phoneKey = normalizePhoneToKey(phone);
   if (!password || password.length < 1) {
     throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
   }
-  const accountId = `par_${phoneKey}`;
+  const { accountId } = await resolveAccountIdByIdentifier(identifier, 'parent');
   const path = `parentAccounts/${accountId}`;
 
   let snapData: Omit<ParentAccount, 'id'> | null = null;
@@ -9255,7 +9837,7 @@ export async function loginParentWithPhone(
 
   if (!snapData) {
     throw new Error(
-      'ይህ የወላጅ ስልክ ቁጥር ገና አልተመዘገበም። እባክዎ መጀመሪያ «አዲስ የወላጅ ምዝገባ» የሚለውን ይምረጡ።'
+      'ይህ የወላጅ መለያ ገና አልተመዘገበም። እባክዎ መጀመሪያ በአስተዳዳሪ ኮድ «አዲስ የወላጅ ምዝገባ» የሚለውን ይምረጡ።'
     );
   }
 
@@ -9287,6 +9869,13 @@ export async function loginParentWithPhone(
     ...snapData,
     lastLoginAtMs: nowMs,
   };
+}
+
+export async function loginParentWithPhone(
+  phone: string,
+  password: string
+): Promise<ParentAccount> {
+  return loginParentWithCredentials(phone, password);
 }
 
 export async function fetchParentAccountByUid(
@@ -9701,6 +10290,93 @@ export async function saveMonthlyDuesConfig(input: {
   }
 }
 
+export function subscribeRegistrationPaymentConfig(
+  onData: (config: RegistrationPaymentConfig | null) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'schoolSettings/registrationPayment';
+  return onSnapshot(
+    doc(db, 'schoolSettings', 'registrationPayment'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data() as Omit<RegistrationPaymentConfig, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function saveRegistrationPaymentConfig(input: {
+  bankOrChannelName: string;
+  accountNumber: string;
+  accountHolderName: string;
+  secondaryChannelName?: string;
+  secondaryAccountNumber?: string;
+  feeAmountEtb: number;
+  note?: string;
+  isEnabled: boolean;
+  updatedByUid: string;
+  updatedByName: string;
+}): Promise<RegistrationPaymentConfig> {
+  const clean = validateRegistrationPaymentConfigPayload(input);
+  const path = 'schoolSettings/registrationPayment';
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'schoolSettings', 'registrationPayment');
+      const snap = await tx.get(ref);
+      const baseData: Record<string, unknown> = {
+        bankOrChannelName: clean.bankOrChannelName,
+        accountNumber: clean.accountNumber,
+        accountHolderName: clean.accountHolderName,
+        secondaryChannelName: clean.secondaryChannelName || '',
+        secondaryAccountNumber: clean.secondaryAccountNumber || '',
+        feeAmountEtb: clean.feeAmountEtb,
+        note: clean.note || '',
+        isEnabled: clean.isEnabled,
+        updatedByUid: input.updatedByUid,
+        updatedByName: clean.updatedByName,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(ref, baseData);
+      } else {
+        tx.set(ref, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+    return {
+      id: 'registrationPayment',
+      bankOrChannelName: clean.bankOrChannelName,
+      accountNumber: clean.accountNumber,
+      accountHolderName: clean.accountHolderName,
+      ...(clean.secondaryChannelName ? { secondaryChannelName: clean.secondaryChannelName } : {}),
+      ...(clean.secondaryAccountNumber ? { secondaryAccountNumber: clean.secondaryAccountNumber } : {}),
+      feeAmountEtb: clean.feeAmountEtb,
+      ...(clean.note ? { note: clean.note } : {}),
+      isEnabled: clean.isEnabled,
+      updatedByUid: input.updatedByUid,
+      updatedByName: clean.updatedByName,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function dispatchMonthlyDueReminders(params: {
   senderUid: string;
   senderName: string;
@@ -9756,6 +10432,532 @@ export async function dispatchMonthlyDueReminders(params: {
 
   return { sentCount, alreadyPaidCount, skippedCount };
 }
+
+// ============================================================================
+// ADMIN REGISTRATION ACCESS CODES & ISOLATED DEPARTMENT ACCOUNTS
+// ============================================================================
+
+export function subscribeAllAccessCodes(
+  onData: (items: RegistrationAccessCode[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 200
+) {
+  const path = 'accessCodes';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: RegistrationAccessCode[] = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<RegistrationAccessCode, 'id'>),
+      }));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function createRegistrationAccessCode(
+  adminUid: string,
+  input: {
+    role: AccessCodeRole;
+    department?: OfficialDepartment | '';
+    customCode?: string;
+    label?: string;
+    maxUses: number;
+    autoApprove?: boolean;
+  }
+): Promise<RegistrationAccessCode> {
+  if (!isValidIdString(adminUid)) {
+    throw new Error('የአስተዳዳሪ መለያ (UID) ያስፈልጋል።');
+  }
+  const candidateCode =
+    input.customCode && input.customCode.trim().length > 0
+      ? input.customCode
+      : generateReadableAccessCode(
+          input.role,
+          input.role === 'department' && input.department ? input.department : undefined
+        );
+
+  const clean = validateRegistrationAccessCodePayload({
+    role: input.role,
+    department: input.department,
+    codeDisplay: candidateCode,
+    label: input.label,
+    maxUses: input.maxUses,
+    autoApprove: input.autoApprove,
+  });
+
+  const { codeHash, codeId } = await getAccessCodeDocId(clean.codeDisplay);
+  const path = `accessCodes/${codeId}`;
+
+  try {
+    const existing = await getDocFromServer(doc(db, 'accessCodes', codeId));
+    if (existing.exists()) {
+      throw new Error('ይህ የመግቢያ ኮድ አስቀድሞ አለ። እባክዎ ሌላ ኮድ ይፍጠሩ።');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('አስቀድሞ')) {
+      throw error;
+    }
+  }
+
+  const docData = {
+    role: clean.role,
+    department: clean.department,
+    codeDisplay: clean.codeDisplay,
+    codeHash,
+    label: clean.label,
+    maxUses: clean.maxUses,
+    usedCount: 0,
+    autoApprove: clean.autoApprove,
+    status: 'active' as AccessCodeStatus,
+    createdByUid: adminUid,
+    lastUsedByUid: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accessCodes', codeId), docData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: codeId,
+    role: clean.role,
+    department: clean.department,
+    codeDisplay: clean.codeDisplay,
+    codeHash,
+    label: clean.label,
+    maxUses: clean.maxUses,
+    usedCount: 0,
+    autoApprove: clean.autoApprove,
+    status: 'active',
+    createdByUid: adminUid,
+    lastUsedByUid: '',
+  };
+}
+
+export async function verifyRegistrationAccessCode(
+  rawCode: string,
+  expectedRole: AccessCodeRole,
+  expectedDepartment?: OfficialDepartment
+): Promise<{
+  codeId: string;
+  role: AccessCodeRole;
+  department: OfficialDepartment | '';
+  label: string;
+  autoApprove: boolean;
+  remainingUses: number;
+}> {
+  const { codeId } = await getAccessCodeDocId(rawCode);
+  const path = `accessCodes/${codeId}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'accessCodes', codeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snap || !snap.exists()) {
+    throw new Error('ያስገቡት የመግቢያ ኮድ ትክክል አይደለም። እባክዎ ከዋና አስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።');
+  }
+  const data = snap.data() as Omit<RegistrationAccessCode, 'id'>;
+  if (data.role !== expectedRole) {
+    throw new Error('ይህ ኮድ ለዚህ ክፍል/ሚና የተዘጋጀ አይደለም። እባክዎ ትክክለኛውን መግቢያ ይጠቀሙ።');
+  }
+  if (expectedRole === 'department' && expectedDepartment && data.department !== expectedDepartment) {
+    throw new Error('ይህ ኮድ ለዚህ ክፍል አይደለም። እባክዎ ለዚሁ ክፍል ብቻ የተሰጠውን ኮድ ያስገቡ።');
+  }
+  if (data.status === 'revoked') {
+    throw new Error('ይህ የመግቢያ ኮድ በዋና አስተዳዳሪ ታግዷል።');
+  }
+  if (data.status === 'exhausted' || data.usedCount >= data.maxUses) {
+    throw new Error('የዚህ መግቢያ ኮድ የመጠቀሚያ ብዛት አልቋል። እባክዎ አዲስ ኮድ ከአስተዳዳሪ ይጠይቁ።');
+  }
+
+  return {
+    codeId,
+    role: data.role,
+    department: data.department,
+    label: data.label,
+    autoApprove: Boolean(data.autoApprove),
+    remainingUses: Math.max(0, data.maxUses - data.usedCount),
+  };
+}
+
+export async function updateRegistrationAccessCodeStatus(
+  codeId: string,
+  updates: {
+    status?: AccessCodeStatus;
+    label?: string;
+    maxUses?: number;
+    autoApprove?: boolean;
+  }
+): Promise<void> {
+  const path = `accessCodes/${codeId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.status) patch.status = updates.status;
+  if (typeof updates.label === 'string') patch.label = sanitizeText(updates.label, 120);
+  if (typeof updates.maxUses === 'number') {
+    const num = Math.trunc(updates.maxUses);
+    if (num >= 1 && num <= 5000) patch.maxUses = num;
+  }
+  if (typeof updates.autoApprove === 'boolean') {
+    patch.autoApprove = updates.autoApprove;
+  }
+  try {
+    await updateDoc(doc(db, 'accessCodes', codeId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteRegistrationAccessCode(codeId: string): Promise<void> {
+  const path = `accessCodes/${codeId}`;
+  try {
+    await deleteDoc(doc(db, 'accessCodes', codeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function toDepartmentSession(account: DepartmentAccount): DepartmentSession {
+  return {
+    uid: account.id,
+    department: account.department,
+    username: account.username,
+    fullName: account.fullName,
+    roleTitle: account.roleTitle,
+    phone: account.phone,
+    virtualEmail: account.virtualEmail,
+    status: account.status,
+  };
+}
+
+export async function registerDepartmentAccountWithCode(input: {
+  accessCode: string;
+  department: OfficialDepartment;
+  username: string;
+  password: string;
+  fullName: string;
+  roleTitle: string;
+  phone?: string;
+}): Promise<DepartmentAccount> {
+  const clean = validateDepartmentAccountPayload(input);
+  const { codeId } = await getAccessCodeDocId(input.accessCode);
+  const indexId = usernameToIndexId(clean.usernameLower);
+  const path = `departmentAccounts/${clean.accountId}`;
+
+  const passwordSalt = generateRandomSalt();
+  const passwordHash = await hashDeptAccountPassword(
+    passwordSalt,
+    clean.department,
+    clean.usernameLower,
+    input.password.trim()
+  );
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const codeRef = doc(db, 'accessCodes', codeId);
+      const idxRef = doc(db, 'usernameIndex', indexId);
+      const accRef = doc(db, 'departmentAccounts', clean.accountId);
+
+      const [codeSnap, idxSnap, accSnap] = await Promise.all([
+        tx.get(codeRef),
+        tx.get(idxRef),
+        tx.get(accRef),
+      ]);
+
+      if (!codeSnap.exists()) {
+        throw new Error('ያስገቡት የክፍል መግቢያ ኮድ አልተገኘም። እባክዎ ከዋና አስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።');
+      }
+      const codeData = codeSnap.data() as Omit<RegistrationAccessCode, 'id'>;
+      if (codeData.role !== 'department' || codeData.department !== clean.department) {
+        throw new Error('ይህ ኮድ ለዚህ ክፍል አይደለም። እባክዎ የዚሁን ክፍል ኮድ ብቻ ያስገቡ።');
+      }
+      if (codeData.status !== 'active' || codeData.usedCount >= codeData.maxUses) {
+        throw new Error('ይህ የመግቢያ ኮድ ታግዷል ወይም የአጠቃቀም ገደቡ አልቋል።');
+      }
+      if (idxSnap.exists() || accSnap.exists()) {
+        throw new Error('ይህ የተጠቃሚ ስም (Username) አስቀድሞ ተይዟል። እባክዎ ሌላ የተጠቃሚ ስም ይምረጡ።');
+      }
+
+      const nextUsed = codeData.usedCount + 1;
+      const nextCodeStatus: AccessCodeStatus =
+        nextUsed >= codeData.maxUses ? 'exhausted' : 'active';
+
+      tx.set(accRef, {
+        department: clean.department,
+        username: clean.username,
+        usernameLower: clean.usernameLower,
+        fullName: clean.fullName,
+        roleTitle: clean.roleTitle,
+        phone: clean.phone,
+        virtualEmail: clean.virtualEmail,
+        passwordSalt,
+        passwordHash,
+        accessCodeId: codeId,
+        status: 'approved' as DepartmentAccountStatus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(idxRef, {
+        usernameLower: clean.usernameLower,
+        role: 'department' as AccessCodeRole,
+        department: clean.department,
+        accountId: clean.accountId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(codeRef, {
+        usedCount: nextUsed,
+        status: nextCodeStatus,
+        lastUsedByUid: clean.accountId,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('አስቀድሞ') ||
+        error.message.includes('ኮድ') ||
+        error.message.includes('ተጠቃሚ ስም') ||
+        error.message.includes('ገደቡ'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: clean.accountId,
+    department: clean.department,
+    username: clean.username,
+    usernameLower: clean.usernameLower,
+    fullName: clean.fullName,
+    roleTitle: clean.roleTitle,
+    phone: clean.phone,
+    virtualEmail: clean.virtualEmail,
+    passwordSalt,
+    passwordHash,
+    accessCodeId: codeId,
+    status: 'approved',
+  };
+}
+
+export async function loginDepartmentWithCredentials(
+  department: OfficialDepartment,
+  usernameInput: string,
+  password: string
+): Promise<DepartmentAccount> {
+  if (!password || password.trim().length < 1) {
+    throw new Error('እባክዎ የይለፍ ቃልዎን ያስገቡ።');
+  }
+  const { usernameLower } = validateAndNormalizeUsername(usernameInput);
+  const accountId = `dep_${department}__${usernameLower}`;
+  const path = `departmentAccounts/${accountId}`;
+
+  let snapData: Omit<DepartmentAccount, 'id'> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'departmentAccounts', accountId));
+    if (snap.exists()) {
+      snapData = snap.data() as Omit<DepartmentAccount, 'id'>;
+    } else {
+      // Helpful check if username belongs to another department
+      const idxSnap = await getDoc(doc(db, 'usernameIndex', usernameToIndexId(usernameLower)));
+      if (idxSnap.exists()) {
+        const idx = idxSnap.data() as UsernameIndexEntry;
+        if (idx.role === 'department' && idx.department !== department) {
+          throw new Error('ይህ የተጠቃሚ ስም የሌላ ክፍል ነው! እያንዳንዱ ክፍል በራሱ መግቢያ ብቻ መግባት አለበት።');
+        }
+        throw new Error('ይህ የተጠቃሚ ስም ለዚህ ክፍል አልተመዘገበም።');
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes('የሌላ ክፍል') || error.message.includes('አልተመዘገበም'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snapData) {
+    throw new Error('ይህ የተጠቃሚ ስም በዚህ ክፍል ገና አልተመዘገበም። እባክዎ መጀመሪያ ከአስተዳዳሪ የተሰጠዎትን ኮድ በመጠቀም ይመዝገቡ።');
+  }
+
+  if (snapData.department !== department) {
+    throw new Error('ይህ መለያ የዚህ ክፍል አይደለም።');
+  }
+
+  const computedHash = await hashDeptAccountPassword(
+    snapData.passwordSalt,
+    department,
+    snapData.usernameLower,
+    password.trim()
+  );
+  if (computedHash !== snapData.passwordHash) {
+    throw new Error('ያስገቡት የይለፍ ቃል ትክክል አይደለም። እባክዎ ደግመው ይሞክሩ።');
+  }
+
+  if (snapData.status === 'suspended') {
+    throw new Error('ይህ የክፍል መለያ በጊዜያዊነት ታግዷል። እባክዎ ዋና አስተዳዳሪውን ያነጋግሩ።');
+  }
+
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'departmentAccounts', accountId), {
+      lastLoginAtMs: nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical login timestamp
+  }
+
+  return {
+    id: accountId,
+    ...snapData,
+    lastLoginAtMs: nowMs,
+  };
+}
+
+export function subscribeDepartmentAccountById(
+  accountId: string,
+  onAccount: (account: DepartmentAccount | null) => void,
+  onError?: (err: Error) => void
+) {
+  if (!accountId || !accountId.startsWith('dep_')) {
+    onAccount(null);
+    return () => {};
+  }
+  const path = `departmentAccounts/${accountId}`;
+  return onSnapshot(
+    doc(db, 'departmentAccounts', accountId),
+    (snap) => {
+      if (!snap.exists()) {
+        onAccount(null);
+        return;
+      }
+      onAccount({
+        id: snap.id,
+        ...(snap.data() as Omit<DepartmentAccount, 'id'>),
+      });
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    }
+  );
+}
+
+export function subscribeAllDepartmentAccounts(
+  onData: (items: DepartmentAccount[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 200
+) {
+  const path = 'departmentAccounts';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: DepartmentAccount[] = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<DepartmentAccount, 'id'>),
+      }));
+      onData(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+export async function adminUpdateDepartmentAccountStatus(
+  accountId: string,
+  status: DepartmentAccountStatus
+): Promise<void> {
+  const path = `departmentAccounts/${accountId}`;
+  try {
+    await updateDoc(doc(db, 'departmentAccounts', accountId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminResetDepartmentAccountPassword(
+  accountId: string,
+  newPassword: string
+): Promise<void> {
+  const pw = (newPassword || '').trim();
+  if (pw.length < 4 || pw.length > 64) {
+    throw new Error('አዲሱ የይለፍ ቃል ከ4 እስከ 64 ፊደላት/ቁጥሮች መሆን አለበት።');
+  }
+  const path = `departmentAccounts/${accountId}`;
+  try {
+    const snap = await getDoc(doc(db, 'departmentAccounts', accountId));
+    if (!snap.exists()) {
+      throw new Error('የክፍል መለያው አልተገኘም።');
+    }
+    const acc = snap.data() as Omit<DepartmentAccount, 'id'>;
+    const nextSalt = generateRandomSalt();
+    const nextHash = await hashDeptAccountPassword(
+      nextSalt,
+      acc.department,
+      acc.usernameLower,
+      pw
+    );
+    await updateDoc(doc(db, 'departmentAccounts', accountId), {
+      passwordSalt: nextSalt,
+      passwordHash: nextHash,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDepartmentAccount(accountId: string): Promise<void> {
+  const path = `departmentAccounts/${accountId}`;
+  try {
+    await deleteDoc(doc(db, 'departmentAccounts', accountId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 
 
 

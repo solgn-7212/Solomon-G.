@@ -22,6 +22,7 @@ import {
   ParentCommentCategory,
   ParentCommentSenderRole,
 } from '../types';
+import { formatDateTimeToEthiopianAm } from '../utils/ethiopianCalendar';
 
 const CATEGORY_LABELS: Record<ParentCommentCategory, string> = {
   academic: 'የትምህርት ሁኔታ',
@@ -32,25 +33,7 @@ const CATEGORY_LABELS: Record<ParentCommentCategory, string> = {
 };
 
 function formatCommentTime(ts: unknown): string {
-  if (
-    ts &&
-    typeof ts === 'object' &&
-    'toDate' in ts &&
-    typeof (ts as { toDate: () => Date }).toDate === 'function'
-  ) {
-    try {
-      return (ts as { toDate: () => Date }).toDate().toLocaleString('am-ET', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return 'አሁን';
-    }
-  }
-  return 'አሁን';
+  return formatDateTimeToEthiopianAm(ts, { includeTime: true, emptyLabel: 'አሁን' });
 }
 
 interface ParentCommentModalProps {

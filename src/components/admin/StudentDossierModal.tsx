@@ -29,6 +29,7 @@ import {
   useClassCurricula,
 } from '../../data/educationCurriculum';
 import { UI_COPY } from '../../data/translations';
+import { formatIsoToEthiopianAm } from '../../utils/ethiopianCalendar';
 import {
   adminResetStudentPassword,
   adminUpdateStudentAccount,
@@ -53,6 +54,7 @@ import {
 } from '../../utils/pdfGenerator';
 import {
   compressPortraitPhotoTo3x4,
+  evaluateStudentClassEligibility,
   formatFirestoreUserError,
   splitFullNameParts,
 } from '../../utils/validation';
@@ -195,7 +197,9 @@ export function StudentDossierModal({
         .filter((c) => c.category === cat)
         .reduce((sum, c) => sum + (c.amountEtb || 0), 0),
     }));
-    const lastPaidDate = studentContributions[0]?.paidDate || '—';
+    const lastPaidDate = studentContributions[0]?.paidDate
+      ? formatIsoToEthiopianAm(studentContributions[0].paidDate)
+      : '—';
     return {
       totalEtb,
       count: studentContributions.length,
@@ -1593,6 +1597,48 @@ export function StudentDossierModal({
                   </div>
                 )}
 
+                {(student.registrationTxId || typeof student.age === 'number') && (() => {
+                  const elig = evaluateStudentClassEligibility(student.age, student.ageGroup);
+                  return (
+                    <div className="border border-[#C9973E] bg-[#FBF4E2]/80 px-4 py-3 text-xs space-y-1.5 print:hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-[#0B53A6]">
+                          ❖ የምዝገባ ክፍያ (Transaction ID) እና የክፍል ብቃት ማረጋገጫ
+                        </span>
+                        {student.registrationTxId ? (
+                          <span className="font-mono font-bold text-[#1A1612] bg-white px-2.5 py-0.5 border border-[#0B53A6]/30 rounded select-all">
+                            TX: {student.registrationTxId}
+                            {student.registrationPaymentChannel
+                              ? ` · ${student.registrationPaymentChannel}`
+                              : ''}
+                            {typeof student.registrationFeeEtb === 'number'
+                              ? ` · ${student.registrationFeeEtb} ብር`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="text-[#5C4E3D] font-medium">
+                            {student.accessCodeId
+                              ? 'በአስተዳደር ኮድ የተመዘገበ'
+                              : 'ያለ Transaction ID የተመዘገበ'}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`font-semibold flex items-center gap-1.5 ${
+                          elig.isEligible ? 'text-emerald-800' : 'text-amber-900'
+                        }`}
+                      >
+                        {elig.isEligible ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        )}
+                        <span>{elig.messageAm}</span>
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Top Identity Block & Double-Framed 3x4 Passport Photo */}
                 <div className="flex flex-col-reverse sm:flex-row items-stretch justify-between gap-5 pb-5 border-b border-[#7A5328]/45">
                   <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 content-start">
@@ -1974,8 +2020,8 @@ export function StudentDossierModal({
                                 className="flex items-center justify-between text-[11px] text-[#4D3620]"
                               >
                                 <span className="truncate">{att.sessionTitle}</span>
-                                <span className="font-mono text-[#5C4E3D] shrink-0 ml-2 font-bold">
-                                  {att.sessionDate} ·{' '}
+                                <span className="text-[#5C4E3D] shrink-0 ml-2 font-bold">
+                                  {formatIsoToEthiopianAm(att.sessionDate, { includeWeekday: true })} ·{' '}
                                   {att.status === 'present' || att.status === 'late' ? '✓' : '✕'}
                                 </span>
                               </div>
@@ -2074,8 +2120,8 @@ export function StudentDossierModal({
                                 <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700 tabular-nums">
                                   {c.amountEtb.toLocaleString()} ብር
                                 </td>
-                                <td className="py-2 px-3 font-mono text-[#5C4E3D]">
-                                  {c.paidDate}
+                                <td className="py-2 px-3 text-[#5C4E3D]">
+                                  {formatIsoToEthiopianAm(c.paidDate)}
                                 </td>
                                 <td className="py-2 px-3 text-right">
                                   <button

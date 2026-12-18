@@ -12,7 +12,10 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   GraduationCap,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MessageCircleQuestion,
@@ -22,6 +25,7 @@ import {
   ShieldCheck,
   Trophy,
   UserCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
@@ -33,9 +37,11 @@ import {
 } from '../data/educationCurriculum';
 import { UI_COPY } from '../data/translations';
 import {
-  loginTeacherWithPhone,
+  loginTeacherWithCredentials,
+  registerTeacherAccount,
   toTeacherSession,
   updateTeacherOwnProfile,
+  verifyRegistrationAccessCode,
 } from '../services/firestoreService';
 import {
   AbsenceRequest,
@@ -61,12 +67,13 @@ import {
   StudentStudyMode,
   TeacherAccessRequest,
   TeacherAccount,
+  TeacherGender,
   TeacherRecord,
   TeacherSession,
   Teaching,
 } from '../types';
 import { downloadStudentReportCardPdf } from '../utils/pdfGenerator';
-import { computeConsecutiveAbsences } from '../utils/validation';
+import { computeConsecutiveAbsences, validateAndNormalizeUsername } from '../utils/validation';
 import { ClassRankMarksheet } from './ClassRankMarksheet';
 import { ClassSessionLogsPanel } from './ClassSessionLogsPanel';
 import { ClassTimetableSection } from './ClassTimetableSection';
@@ -191,13 +198,43 @@ export function TeacherPortal({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [uidCopied, setUidCopied] = useState(false);
 
-  // Dedicated Teacher Phone Login State
+  // Dedicated Teacher Access Code & Username/Phone Login State
+  const [teacherAuthMode, setTeacherAuthMode] = useState<'login' | 'register'>('login');
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [phoneAuthBusy, setPhoneAuthBusy] = useState(false);
   const [phoneAuthError, setPhoneAuthError] = useState<string | null>(null);
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
   const [checkedStatusAccount, setCheckedStatusAccount] = useState<TeacherAccount | null>(null);
+
+  // Teacher 2-Step Registration State
+  const [regStep, setRegStep] = useState<1 | 2>(1);
+  const [regAccessCode, setRegAccessCode] = useState('');
+  const [verifyingRegCode, setVerifyingRegCode] = useState(false);
+  const [verifiedRegCodeInfo, setVerifiedRegCodeInfo] = useState<{
+    codeId: string;
+    label: string;
+    autoApprove: boolean;
+  } | null>(null);
+  const [regUsername, setRegUsername] = useState('');
+  const [regFullName, setRegFullName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPasswordConfirm, setRegPasswordConfirm] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [regGender, setRegGender] = useState<TeacherGender>('male');
+  const [regAge, setRegAge] = useState('28');
+  const [regBaptismalName, setRegBaptismalName] = useState('');
+  const [regSpecialization, setRegSpecialization] = useState('');
+  const [regEducationLevel, setRegEducationLevel] = useState('');
+  const [regExperienceYears, setRegExperienceYears] = useState('0');
+  const [regPreviousChurch, setRegPreviousChurch] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regAddress, setRegAddress] = useState('');
+  const [regAssignedClasses, setRegAssignedClasses] = useState<ClassLevelKey[]>(['kedamay']);
+  const [regNotes, setRegNotes] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
 
   // Own profile editor state for phone-registered teachers
   const [profBaptismal, setProfBaptismal] = useState('');
@@ -538,9 +575,10 @@ export function TeacherPortal({
   const handlePhoneLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPhoneAuthError(null);
+    setLoginSuccessBanner(null);
     setPhoneAuthBusy(true);
     try {
-      const account = await loginTeacherWithPhone(loginPhone, loginPassword);
+      const account = await loginTeacherWithCredentials(loginPhone, loginPassword);
       if (account.status === 'approved') {
         setCheckedStatusAccount(null);
         onTeacherPhoneAuthSuccess(toTeacherSession(account));
@@ -554,6 +592,126 @@ export function TeacherPortal({
       setPhoneAuthError(err instanceof Error ? err.message : 'መግባት አልተቻለም።');
     } finally {
       setPhoneAuthBusy(false);
+    }
+  };
+
+  const handleVerifyTeacherCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyingRegCode) return;
+    setPhoneAuthError(null);
+    setVerifyingRegCode(true);
+    try {
+      const info = await verifyRegistrationAccessCode(regAccessCode, 'teacher');
+      setVerifiedRegCodeInfo({
+        codeId: info.codeId,
+        label: info.label,
+        autoApprove: info.autoApprove,
+      });
+      setRegStep(2);
+    } catch (err) {
+      setPhoneAuthError(
+        err instanceof Error
+          ? err.message
+          : 'ያስገቡት የመምህር መመዝገቢያ ኮድ ትክክል አይደለም። ከዋና አስተዳዳሪ ትክክለኛ ኮድ ይቀበሉ።'
+      );
+    } finally {
+      setVerifyingRegCode(false);
+    }
+  };
+
+  const toggleRegClass = (cls: ClassLevelKey) => {
+    setRegAssignedClasses((prev) =>
+      prev.includes(cls) ? prev.filter((item) => item !== cls) : [...prev, cls]
+    );
+  };
+
+  const handleRegisterTeacherSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (regBusy) return;
+    setPhoneAuthError(null);
+
+    try {
+      validateAndNormalizeUsername(regUsername);
+    } catch (err) {
+      setPhoneAuthError(
+        err instanceof Error ? err.message : 'እባክዎ ትክክለኛ የተጠቃሚ ስም (Username) ያስገቡ።'
+      );
+      return;
+    }
+
+    if (regPassword.trim().length < 4) {
+      setPhoneAuthError('የይለፍ ቃል ቢያንስ 4 ፊደላት ወይም ቁጥሮች መሆን አለበት።');
+      return;
+    }
+    if (regPassword.trim() !== regPasswordConfirm.trim()) {
+      setPhoneAuthError('ሁለቱ የይለፍ ቃሎች አልተመሳሰሉም።');
+      return;
+    }
+
+    const words = regFullName.trim().replace(/\s+/g, ' ').split(' ').filter(Boolean);
+    const firstName = (words[0] || '').slice(0, 40);
+    const fatherName = (words[1] || '').slice(0, 40);
+    const grandfatherName = words.slice(2).join(' ').slice(0, 40);
+    if (!firstName || [firstName, fatherName, grandfatherName].filter(Boolean).join(' ').length < 2) {
+      setPhoneAuthError('እባክዎ ሙሉ ስምዎን (ቢያንስ ፪ ፊደላት) ያስገቡ።');
+      return;
+    }
+
+    const parsedAge = Math.trunc(Number(regAge));
+    if (!Number.isFinite(parsedAge) || parsedAge < 15 || parsedAge > 100) {
+      setPhoneAuthError('እባክዎ ትክክለኛ ዕድሜዎን (ከ15 እስከ 100 ዓመት) ያስገቡ።');
+      return;
+    }
+
+    if (regSpecialization.trim().length < 2) {
+      setPhoneAuthError('እባክዎ የሚያስተምሩበትን የትምህርት ወይም የአገልግሎት መስክ ይግለጹ።');
+      return;
+    }
+
+    setRegBusy(true);
+    try {
+      const created = await registerTeacherAccount({
+        accessCode: regAccessCode,
+        username: regUsername,
+        phone: regPhone,
+        password: regPassword,
+        firstName,
+        fatherName,
+        grandfatherName,
+        baptismalName: regBaptismalName.trim(),
+        gender: regGender,
+        age: parsedAge,
+        educationLevel: regEducationLevel.trim(),
+        specialization: regSpecialization.trim(),
+        experienceYears: Math.max(0, Math.trunc(Number(regExperienceYears) || 0)),
+        previousServiceChurch: regPreviousChurch.trim(),
+        email: regEmail.trim(),
+        address: regAddress.trim(),
+        assignedClasses: regAssignedClasses,
+        assignedSubjects: [],
+        notes: regNotes.trim(),
+      });
+
+      setLoginPhone(created.username || created.phone);
+      setLoginPassword('');
+      setRegStep(1);
+      setRegAccessCode('');
+      setVerifiedRegCodeInfo(null);
+      setRegUsername('');
+      setRegPassword('');
+      setRegPasswordConfirm('');
+      setTeacherAuthMode('login');
+      setLoginSuccessBanner(
+        created.status === 'approved'
+          ? `የመምህር ምዝገባዎ በተሳካ ሁኔታ ተጠናቅቆ ጸድቋል! አሁን በተጠቃሚ ስምዎ (${created.username}) እና በይለፍ ቃልዎ ይግቡ።`
+          : `የመምህር ምዝገባዎ በተሳካ ሁኔታ ተልኳል! ዋናው አስተዳዳሪ ሲያጸድቀው በተጠቃሚ ስምዎ (${created.username}) እና በይለፍ ቃልዎ መግባት ይችላሉ።`
+      );
+    } catch (err) {
+      setPhoneAuthError(
+        err instanceof Error ? err.message : 'የመምህር ምዝገባውን ማጠናቀቅ አልተቻለም።'
+      );
+    } finally {
+      setRegBusy(false);
     }
   };
 
@@ -627,12 +785,12 @@ export function TeacherPortal({
                   የትምህርት እና ሥልጠና ክፍል
                 </p>
                 <h1 className="text-xl sm:text-2xl font-bold text-[#143A6B] font-editorial flex items-center gap-2">
-                  <span>የመምህር መግቢያ</span>
+                  <span>የመምህር መግቢያ እና ምዝገባ</span>
                   <EthiopianCrossMark className="w-5 h-5 shrink-0" />
                 </h1>
                 <ManuscriptFiligreeDivider compact className="max-w-xs" />
                 <p className="text-xs sm:text-sm text-[#4A3E31] leading-relaxed">
-                  በዋናው አስተዳዳሪ የተመደበልዎትን ስልክ ቁጥር እና የይለፍ ቃል በመጠቀም ወደ ተመደቡበት ክፍል ይግቡ።
+                  ቀድሞ የተመዘገቡ መምህራን በተጠቃሚ ስማቸው (Username) ወይም ስልክ ቁጥር ይግቡ፤ አዲስ መምህራን ከዋና አስተዳዳሪ በተሰጠ ኮድ ይመዝገቡ።
                 </p>
               </div>
 
@@ -654,6 +812,12 @@ export function TeacherPortal({
                             ? `(${displayedStatusAccount.baptismalName})`
                             : ''}
                         </p>
+                        {displayedStatusAccount.username && (
+                          <p>
+                            <strong>የተጠቃሚ ስም፦</strong>{' '}
+                            <span className="font-mono">{displayedStatusAccount.username}</span>
+                          </p>
+                        )}
                         <p>
                           <strong>ስልክ ቁጥር፦</strong>{' '}
                           <span className="font-mono">{displayedStatusAccount.phone}</span>
@@ -704,73 +868,438 @@ export function TeacherPortal({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Login / Register Mode Switcher */}
+                  <div className="grid grid-cols-2 p-1 bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTeacherAuthMode('login');
+                        setPhoneAuthError(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-bold rounded-md inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        teacherAuthMode === 'login'
+                          ? 'bg-[#143A6B] text-white'
+                          : 'text-[#5C4E3D] hover:text-[#1F1915]'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>መግቢያ (Login)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTeacherAuthMode('register');
+                        setPhoneAuthError(null);
+                        setLoginSuccessBanner(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-bold rounded-md inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        teacherAuthMode === 'register'
+                          ? 'bg-[#8B1E1E] text-white'
+                          : 'text-[#5C4E3D] hover:text-[#1F1915]'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>አዲስ መምህር ምዝገባ</span>
+                    </button>
+                  </div>
+
+                  {loginSuccessBanner && teacherAuthMode === 'login' && (
+                    <div className="border border-emerald-300 bg-emerald-50 text-emerald-900 rounded-lg px-3.5 py-2.5 text-xs leading-relaxed flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <span>{loginSuccessBanner}</span>
+                    </div>
+                  )}
+
                   {phoneAuthError && (
                     <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-lg px-3.5 py-2.5 text-xs">
                       {phoneAuthError}
                     </div>
                   )}
 
-                  <form onSubmit={handlePhoneLogin} className="space-y-3.5">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        የስልክ ቁጥር *
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        value={loginPhone}
-                        onChange={(e) => setLoginPhone(e.target.value)}
-                        placeholder="0911223344"
-                        className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                      />
-                    </div>
+                  {teacherAuthMode === 'login' ? (
+                    <>
+                      <form onSubmit={handlePhoneLogin} className="space-y-3.5">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የተጠቃሚ ስም (Username) ወይም ስልክ ቁጥር *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={loginPhone}
+                            onChange={(e) => setLoginPhone(e.target.value)}
+                            placeholder="ለምሳሌ፡ memhir_abebe ወይም 0911223344"
+                            className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-[#1A1612] mb-1">
-                        የይለፍ ቃል *
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type={showLoginPassword ? 'text' : 'password'}
-                          required
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className="flex-1 px-3 py-2.5 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
-                        />
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የይለፍ ቃል *
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type={showLoginPassword ? 'text' : 'password'}
+                              required
+                              value={loginPassword}
+                              onChange={(e) => setLoginPassword(e.target.value)}
+                              placeholder="••••••••"
+                              className="flex-1 px-3 py-2.5 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowLoginPassword((prev) => !prev)}
+                              className="px-3 py-2.5 text-xs font-semibold bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg text-[#52473A] cursor-pointer whitespace-nowrap"
+                            >
+                              {showLoginPassword ? 'ደብቅ' : 'አሳይ'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={phoneAuthBusy}
+                          className="w-full px-5 py-2.5 text-sm font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {phoneAuthBusy ? 'በማረጋገጥ ላይ...' : 'ግባ'}
+                        </button>
+                      </form>
+
+                      <PinResetRequestBox accountRole="teacher" defaultPhone={loginPhone} />
+
+                      <div className="pt-3 border-t border-[#DFCFAF] space-y-2.5">
+                        <p className="text-[11px] text-center text-[#706252]">
+                          በGoogle መለያ ለተመደቡ መምህራን እና አስተዳዳሪዎች
+                        </p>
                         <button
                           type="button"
-                          onClick={() => setShowLoginPassword((prev) => !prev)}
-                          className="px-3 py-2.5 text-xs font-semibold bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg text-[#52473A] cursor-pointer whitespace-nowrap"
+                          onClick={onGoogleSignIn}
+                          className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#FAF7F0] border border-[#DFCFAF] text-[#143A6B] rounded-lg hover:bg-[#F3E7C9] transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          {showLoginPassword ? 'ደብቅ' : 'አሳይ'}
+                          በGoogle መለያ ግባ
                         </button>
                       </div>
-                    </div>
+                    </>
+                  ) : regStep === 1 ? (
+                    <form onSubmit={handleVerifyTeacherCode} className="space-y-4">
+                      <div className="bg-[#FAF7F0] border border-[#DFCFAF] rounded-lg p-3.5 space-y-1">
+                        <p className="text-xs font-bold text-[#8B1E1E]">
+                          ❖ ደረጃ 1 ከ 2 — ከአስተዳዳሪ የተሰጠ የመምህር መግቢያ ኮድ ❖
+                        </p>
+                        <p className="text-xs text-[#4A3E31] leading-relaxed">
+                          ያለ SMS ወጪ ለመመዝገብ ከዋና አስተዳዳሪ የተሰጠዎትን የመምህር መመዝገቢያ ኮድ ያስገቡ።
+                        </p>
+                      </div>
 
-                    <button
-                      type="submit"
-                      disabled={phoneAuthBusy}
-                      className="w-full px-5 py-2.5 text-sm font-semibold bg-[#143A6B] text-white rounded-lg hover:bg-[#0F2D54] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {phoneAuthBusy ? 'በማረጋገጥ ላይ...' : 'ግባ'}
-                    </button>
-                  </form>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                          ከአስተዳዳሪ የተሰጠ የመምህር መመዝገቢያ ኮድ *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={regAccessCode}
+                          onChange={(e) => setRegAccessCode(e.target.value.toUpperCase())}
+                          placeholder="ለምሳሌ፡ TEA-2026-ABCD"
+                          className="w-full px-3 py-2.5 text-sm font-mono uppercase tracking-wider bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                        />
+                      </div>
 
-                  <PinResetRequestBox accountRole="teacher" defaultPhone={loginPhone} />
+                      <button
+                        type="submit"
+                        disabled={verifyingRegCode}
+                        className="w-full px-5 py-2.5 text-sm font-semibold bg-[#8B1E1E] text-white rounded-lg hover:bg-[#701616] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {verifyingRegCode
+                          ? 'ኮዱን በማረጋገጥ ላይ...'
+                          : 'ኮዱን አረጋግጥና ወደ ምዝገባ ቀጥል →'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleRegisterTeacherSubmit} className="space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-xs">
+                        <span className="font-bold text-emerald-800 inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>
+                            ደረጃ 2 ከ 2 — ኮድ ({verifiedRegCodeInfo?.label || 'መምህር'}) ተረጋግጧል
+                            {verifiedRegCodeInfo?.autoApprove ? ' · ወዲያውኑ ይጸድቃል' : ''}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRegStep(1);
+                            setPhoneAuthError(null);
+                          }}
+                          className="text-[#143A6B] font-bold hover:underline cursor-pointer"
+                        >
+                          ኮድ ቀይር
+                        </button>
+                      </div>
 
-                  <div className="pt-3 border-t border-[#DFCFAF] space-y-2.5">
-                    <p className="text-[11px] text-center text-[#706252]">
-                      በGoogle መለያ ለተመደቡ መምህራን እና አስተዳዳሪዎች
-                    </p>
-                    <button
-                      type="button"
-                      onClick={onGoogleSignIn}
-                      className="w-full px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#FAF7F0] border border-[#DFCFAF] text-[#143A6B] rounded-lg hover:bg-[#F3E7C9] transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      በGoogle መለያ ግባ
-                    </button>
-                  </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ሙሉ ስም (ከነአባት ስም) *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={120}
+                            value={regFullName}
+                            onChange={(e) => setRegFullName(e.target.value)}
+                            placeholder="ለምሳሌ፡ መምህር ገብረ ሚካኤል ተስፋዬ"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የተጠቃሚ ስም (Username) *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            minLength={3}
+                            maxLength={32}
+                            value={regUsername}
+                            onChange={(e) => setRegUsername(e.target.value.replace(/\s+/g, ''))}
+                            placeholder="memhir_abebe"
+                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ስልክ ቁጥር *
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={regPhone}
+                            onChange={(e) => setRegPhone(e.target.value)}
+                            placeholder="0911223344"
+                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የይለፍ ቃል (ቢያንስ 4) *
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showRegPassword ? 'text' : 'password'}
+                              required
+                              minLength={4}
+                              value={regPassword}
+                              onChange={(e) => setRegPassword(e.target.value)}
+                              placeholder="••••"
+                              className="w-full px-3 pr-9 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowRegPassword((v) => !v)}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5C4E3D] cursor-pointer"
+                            >
+                              {showRegPassword ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የይለፍ ቃል ማረጋገጫ *
+                          </label>
+                          <input
+                            type={showRegPassword ? 'text' : 'password'}
+                            required
+                            minLength={4}
+                            value={regPasswordConfirm}
+                            onChange={(e) => setRegPasswordConfirm(e.target.value)}
+                            placeholder="••••"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ጾታ *
+                          </label>
+                          <select
+                            value={regGender}
+                            onChange={(e) => setRegGender(e.target.value as TeacherGender)}
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          >
+                            <option value="male">ወንድ</option>
+                            <option value="female">ሴት</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ዕድሜ *
+                          </label>
+                          <input
+                            type="number"
+                            required
+                            min={15}
+                            max={100}
+                            value={regAge}
+                            onChange={(e) => setRegAge(e.target.value)}
+                            className="w-full px-3 py-2 text-sm tabular-nums bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የትምህርት / የአገልግሎት መስክ *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={160}
+                            value={regSpecialization}
+                            onChange={(e) => setRegSpecialization(e.target.value)}
+                            placeholder="ለምሳሌ፡ ትምህርተ ሃይማኖት፣ የቤተ ክርስቲያን ታሪክ፣ መዝሙር"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የክርስትና ስም (አማራጭ)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={100}
+                            value={regBaptismalName}
+                            onChange={(e) => setRegBaptismalName(e.target.value)}
+                            placeholder="ወልደ ሚካኤል"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የትምህርት ደረጃ (አማራጭ)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={regEducationLevel}
+                            onChange={(e) => setRegEducationLevel(e.target.value)}
+                            placeholder="ለምሳሌ፡ ዲግሪ / ዲፕሎማ"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            የአገልግሎት ልምድ (ዓመት)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={80}
+                            value={regExperienceYears}
+                            onChange={(e) => setRegExperienceYears(e.target.value)}
+                            className="w-full px-3 py-2 text-sm tabular-nums bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ቀደም ሲል ያገለገሉበት ደብር (አማራጭ)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={regPreviousChurch}
+                            onChange={(e) => setRegPreviousChurch(e.target.value)}
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            ኢሜይል (አማራጭ)
+                          </label>
+                          <input
+                            type="email"
+                            value={regEmail}
+                            onChange={(e) => setRegEmail(e.target.value)}
+                            placeholder="teacher@example.com"
+                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                            አድራሻ (አማራጭ)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={regAddress}
+                            onChange={(e) => setRegAddress(e.target.value)}
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1A1612] mb-1.5">
+                          የሚያስተምሩባቸው ክፍሎች (ይምረጡ)
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {ALL_CLASS_KEYS.map((clsKey) => {
+                            const selected = regAssignedClasses.includes(clsKey);
+                            return (
+                              <button
+                                key={clsKey}
+                                type="button"
+                                onClick={() => toggleRegClass(clsKey)}
+                                className={`px-2.5 py-2 rounded-md border text-xs font-semibold text-left cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#FBF4E2] border-[#143A6B] text-[#143A6B]'
+                                    : 'bg-white border-[#DFCFAF] text-[#5C4E3D]'
+                                }`}
+                              >
+                                {selected ? '✓ ' : ''}
+                                {CLASS_LEVEL_LABELS[clsKey]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1A1612] mb-1">
+                          ተጨማሪ ማስታወሻ (አማራጭ)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={600}
+                          value={regNotes}
+                          onChange={(e) => setRegNotes(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white border border-[#DFCFAF] rounded-lg focus:outline-none focus:border-[#143A6B]"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={regBusy}
+                        className="w-full px-5 py-2.5 text-sm font-semibold bg-[#8B1E1E] text-white rounded-lg hover:bg-[#701616] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {regBusy ? 'በመመዝገብ ላይ...' : 'የመምህር ምዝገባውን አጠናቅቅ'}
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -988,8 +1517,8 @@ export function TeacherPortal({
         {/* Teacher Left Navigation Sidebar */}
         <aside className="w-full lg:w-64 shrink-0 bg-[#FAF7F0] border-b lg:border-b-0 lg:border-r border-[#DFCFAF] flex flex-col print:hidden">
           <div className="px-4 h-16 bg-[#143A6B] text-white flex items-center gap-3 border-b border-[#0E2B52]">
-            <span className="w-9 h-9 rounded-lg bg-[#FAF7F0] border border-[#C9973E]/80 flex items-center justify-center shrink-0">
-              <EthiopianCrossMark className="w-5 h-5" />
+            <span className="w-10 h-10 rounded-full bg-[#FAF7F0] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+              <EthiopianCrossMark className="w-full h-full border-0" />
             </span>
             <div className="min-w-0">
               <p className="text-sm font-bold font-editorial truncate leading-tight">

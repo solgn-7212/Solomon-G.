@@ -15,6 +15,7 @@ import {
   ClassSessionLog,
   TimetableDayType,
 } from '../types';
+import { formatIsoToEthiopianAm } from '../utils/ethiopianCalendar';
 import { formatFirestoreUserError } from '../utils/validation';
 
 interface ClassSessionLogsPanelProps {
@@ -162,8 +163,8 @@ export const ClassSessionLogsPanel: React.FC<ClassSessionLogsPanelProps> = ({
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-mono font-bold text-[#8B1E1E] tabular-nums">
-                      {log.sessionDate}
+                    <span className="font-bold text-[#8B1E1E]">
+                      {formatIsoToEthiopianAm(log.sessionDate, { includeWeekday: true })}
                     </span>
                     <span className="px-2 py-0.5 bg-[#FBF4E2] border border-[#DFCFAF] rounded font-semibold text-[#0B53A6]">
                       {CLASS_LEVEL_LABELS[normalizeClassLevel(log.classLevel)]}

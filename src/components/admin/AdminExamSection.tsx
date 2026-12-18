@@ -27,6 +27,7 @@ import {
   TeacherAccount,
   TeacherRecord,
 } from '../../types';
+import { formatDateTimeToEthiopianAm } from '../../utils/ethiopianCalendar';
 import {
   formatFirestoreUserError,
   formatResultReleaseRemainingAm,
@@ -64,17 +65,7 @@ type ExamSectionSubTab =
 
 function formatReleaseTimestampAm(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return '—';
-  try {
-    return new Intl.DateTimeFormat('am-ET', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toLocaleString();
-  }
+  return formatDateTimeToEthiopianAm(ms, { includeTime: true, includeWeekday: true });
 }
 
 export function AdminExamSection({

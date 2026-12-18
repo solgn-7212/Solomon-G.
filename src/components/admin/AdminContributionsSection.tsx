@@ -53,9 +53,14 @@ import {
 import {
   DEFAULT_MONTHLY_DUES_SETTINGS,
   formatEthiopianDateAm,
+  formatIsoToEthiopianAm,
+  getCurrentEthiopianMonthLabelAm,
   getEthiopianDateFromJsDate,
+  getTodayIsoDate,
+  isoDateToEthiopian,
 } from '../../utils/ethiopianCalendar';
 import { downloadContributionReceiptPdf } from '../../utils/pdfGenerator';
+import { EthiopianDateInput } from '../EthiopianDateInput';
 import { AdminPropertyLendingSection } from './AdminPropertyLendingSection';
 
 export type FinanceSubTab =
@@ -143,10 +148,10 @@ export function AdminContributionsSection({
   const [formOpen, setFormOpen] = useState(false);
   const [studentUid, setStudentUid] = useState('');
   const [category, setCategory] = useState<ContributionCategory>('monthly_dues');
-  const [monthLabel, setMonthLabel] = useState('ኅዳር 2019 ዓ.ም.');
+  const [monthLabel, setMonthLabel] = useState(() => getCurrentEthiopianMonthLabelAm());
   const [amountEtb, setAmountEtb] = useState(100);
   const [paymentMethod, setPaymentMethod] = useState<ContributionPaymentMethod>('cash');
-  const [paidDate, setPaidDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [paidDate, setPaidDate] = useState(() => getTodayIsoDate());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -162,7 +167,7 @@ export function AdminContributionsSection({
     useState<ExpenseCategory>('teaching_materials');
   const [expenseAmountEtb, setExpenseAmountEtb] = useState(500);
   const [expenseMethod, setExpenseMethod] = useState<ContributionPaymentMethod>('cash');
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expenseDate, setExpenseDate] = useState(() => getTodayIsoDate());
   const [expenseNotes, setExpenseNotes] = useState('');
   const [savingExpense, setSavingExpense] = useState(false);
   const [expenseSearchQuery, setExpenseSearchQuery] = useState('');
@@ -359,13 +364,23 @@ export function AdminContributionsSection({
 
     const monthMap = new Map<
       string,
-      { month: string; income: number; expense: number; receipts: number; vouchers: number }
+      { monthKey: string; month: string; income: number; expense: number; receipts: number; vouchers: number }
     >();
 
+    const toEthMonthKeyAndLabel = (isoDate?: string): { key: string; label: string } => {
+      const eth = isoDateToEthiopian(isoDate);
+      if (!eth) return { key: '0000-00', label: 'ያልተገለጸ' };
+      return {
+        key: `${eth.year}-${String(eth.month).padStart(2, '0')}`,
+        label: `${eth.monthName} ${eth.year} ዓ.ም.`,
+      };
+    };
+
     for (const c of contributions) {
-      const month = (c.paidDate || '').slice(0, 7) || 'ያልተገለጸ';
-      const entry = monthMap.get(month) ?? {
-        month,
+      const { key, label } = toEthMonthKeyAndLabel(c.paidDate);
+      const entry = monthMap.get(key) ?? {
+        monthKey: key,
+        month: label,
         income: 0,
         expense: 0,
         receipts: 0,
@@ -373,13 +388,14 @@ export function AdminContributionsSection({
       };
       entry.income += c.amountEtb || 0;
       entry.receipts += 1;
-      monthMap.set(month, entry);
+      monthMap.set(key, entry);
     }
 
     for (const ex of expenses) {
-      const month = (ex.expenseDate || '').slice(0, 7) || 'ያልተገለጸ';
-      const entry = monthMap.get(month) ?? {
-        month,
+      const { key, label } = toEthMonthKeyAndLabel(ex.expenseDate);
+      const entry = monthMap.get(key) ?? {
+        monthKey: key,
+        month: label,
         income: 0,
         expense: 0,
         receipts: 0,
@@ -387,11 +403,11 @@ export function AdminContributionsSection({
       };
       entry.expense += ex.amountEtb || 0;
       entry.vouchers += 1;
-      monthMap.set(month, entry);
+      monthMap.set(key, entry);
     }
 
     const monthlyRows = Array.from(monthMap.values()).sort((a, b) =>
-      b.month.localeCompare(a.month)
+      b.monthKey.localeCompare(a.monthKey)
     );
 
     return {
@@ -899,16 +915,14 @@ export function AdminContributionsSection({
                       ))}
                     </select>
                   </div>
-                  <div>
+                  <div className="sm:col-span-2 lg:col-span-2">
                     <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-                      የክፍያ ቀን *
+                      የክፍያ ቀን (በኢ.ዘ.) *
                     </label>
-                    <input
-                      type="date"
-                      required
+                    <EthiopianDateInput
                       value={paidDate}
-                      onChange={(e) => setPaidDate(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
+                      onChange={setPaidDate}
+                      compact
                     />
                   </div>
                 </div>
@@ -1001,8 +1015,8 @@ export function AdminContributionsSection({
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap">
                           {c.amountEtb.toLocaleString()} ብር
                         </td>
-                        <td className="py-2.5 px-3 font-mono tabular-nums text-[#5C4E3D] whitespace-nowrap">
-                          {c.paidDate}
+                        <td className="py-2.5 px-3 text-[#5C4E3D] whitespace-nowrap">
+                          {formatIsoToEthiopianAm(c.paidDate)}
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
@@ -1501,16 +1515,14 @@ export function AdminContributionsSection({
                       ))}
                     </select>
                   </div>
-                  <div>
+                  <div className="sm:col-span-2 lg:col-span-2">
                     <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-                      ወጪ የተደረገበት ቀን *
+                      ወጪ የተደረገበት ቀን (በኢ.ዘ.) *
                     </label>
-                    <input
-                      type="date"
-                      required
+                    <EthiopianDateInput
                       value={expenseDate}
-                      onChange={(e) => setExpenseDate(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
+                      onChange={setExpenseDate}
+                      compact
                     />
                   </div>
                 </div>
@@ -1601,8 +1613,8 @@ export function AdminContributionsSection({
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#8B1E1E] whitespace-nowrap">
                           {ex.amountEtb.toLocaleString()} ብር
                         </td>
-                        <td className="py-2.5 px-3 font-mono tabular-nums text-[#5C4E3D] whitespace-nowrap">
-                          {ex.expenseDate}
+                        <td className="py-2.5 px-3 text-[#5C4E3D] whitespace-nowrap">
+                          {formatIsoToEthiopianAm(ex.expenseDate)}
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                           <button
@@ -1756,7 +1768,7 @@ export function AdminContributionsSection({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#FBF4E2] border-b border-[#DFCFAF] text-[11px] font-bold text-[#8B1E1E]">
-                      <th className="py-2.5 px-3">ወር (YYYY-MM)</th>
+                      <th className="py-2.5 px-3">ወር (በኢ.ዘ.)</th>
                       <th className="py-2.5 px-3 text-right">ደረሰኞች</th>
                       <th className="py-2.5 px-3 text-right">ገቢ (ብር)</th>
                       <th className="py-2.5 px-3 text-right">የወጪ ሰነዶች</th>
@@ -1768,8 +1780,8 @@ export function AdminContributionsSection({
                     {summaryReport.monthlyRows.map((row) => {
                       const net = row.income - row.expense;
                       return (
-                        <tr key={row.month} className="hover:bg-[#FBF4E2]/50">
-                          <td className="py-2.5 px-3 font-mono font-bold text-[#143A6B]">
+                        <tr key={row.monthKey} className="hover:bg-[#FBF4E2]/50">
+                          <td className="py-2.5 px-3 font-bold text-[#143A6B] whitespace-nowrap">
                             {row.month}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#5C4E3D]">

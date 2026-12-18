@@ -16,6 +16,7 @@ import {
   deleteAbsenceRequest,
   reviewAbsenceRequest,
 } from '../services/firestoreService';
+import { formatIsoToEthiopianAm } from '../utils/ethiopianCalendar';
 
 interface StaffAbsenceRequestsPanelProps {
   requests: AbsenceRequest[];
@@ -108,7 +109,7 @@ export const StaffAbsenceRequestsPanel: React.FC<StaffAbsenceRequestsPanelProps>
         kind: 'ok',
         text:
           status === 'approved'
-            ? `የ${req.studentName} የፈቃድ ጥያቄ ጸድቆ ለ${req.absenceDate} በተገኝነት መዝገብ ላይ «በፍቃድ» ተመዝግቧል።`
+            ? `የ${req.studentName} የፈቃድ ጥያቄ ጸድቆ ለ${formatIsoToEthiopianAm(req.absenceDate, { includeWeekday: true })} በተገኝነት መዝገብ ላይ «በፍቃድ» ተመዝግቧል።`
             : `የ${req.studentName} የፈቃድ ጥያቄ ውድቅ ተደርጓል።`,
       });
     } catch (err) {
@@ -249,8 +250,8 @@ export const StaffAbsenceRequestsPanel: React.FC<StaffAbsenceRequestsPanelProps>
                       <span>·</span>
                       <span>{req.studyMode === 'distance' ? 'የርቀት ተማሪ (Coming Soon)' : 'መደበኛ ተማሪ'}</span>
                       <span>·</span>
-                      <span className="font-mono font-bold text-[#8B1E1E] tabular-nums">
-                        {req.absenceDate}
+                      <span className="font-bold text-[#8B1E1E]">
+                        {formatIsoToEthiopianAm(req.absenceDate, { includeWeekday: true })}
                       </span>
                       <span>·</span>
                       <span>{DAY_TYPE_LABELS[req.dayType] || req.dayType}</span>

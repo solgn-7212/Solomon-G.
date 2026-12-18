@@ -17,7 +17,13 @@ import {
   StudentCertificate,
   StudentDirectoryEntry,
 } from '../../types';
+import {
+  formatIsoToEthiopianAm,
+  getCurrentEthiopianAcademicYearAm,
+  getTodayIsoDate,
+} from '../../utils/ethiopianCalendar';
 import { downloadCertificatePdf } from '../../utils/pdfGenerator';
+import { EthiopianDateInput } from '../EthiopianDateInput';
 
 interface AdminPromotionCertSectionProps {
   user: User;
@@ -61,9 +67,9 @@ export function AdminPromotionCertSection({
 }: AdminPromotionCertSectionProps) {
   const [sourceClass, setSourceClass] = useState<ClassLevelKey>('kedamay');
   const [targetClass, setTargetClass] = useState<ClassLevelKey | 'graduated'>('kaelay');
-  const [academicYear, setAcademicYear] = useState('2019 ዓ.ም.');
+  const [academicYear, setAcademicYear] = useState(() => getCurrentEthiopianAcademicYearAm());
   const [minPassScore, setMinPassScore] = useState(50);
-  const [issuedDate, setIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [issuedDate, setIssuedDate] = useState(() => getTodayIsoDate());
   const [batchRemarks, setBatchRemarks] = useState('በትምህርትና በሥነ-ምግባር ብቃት ወደ ቀጣዩ ክፍል ተዛውሯል።');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [batchBusy, setBatchBusy] = useState(false);
@@ -465,7 +471,7 @@ export function AdminPromotionCertSection({
         )}
 
         {/* Batch Configuration Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#FBF4E2]/70 border border-[#DFCFAF] rounded-lg p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 bg-[#FBF4E2]/70 border border-[#DFCFAF] rounded-lg p-3.5">
           <div>
             <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
               መነሻ ክፍል
@@ -524,15 +530,14 @@ export function AdminPromotionCertSection({
               className="w-full px-2.5 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
             />
           </div>
-          <div>
+          <div className="sm:col-span-2 lg:col-span-2">
             <label className="block text-[11px] font-semibold text-[#4A3E31] mb-1">
-              የተሰጠበት ቀን
+              የተሰጠበት ቀን (በኢ.ዘ.)
             </label>
-            <input
-              type="date"
+            <EthiopianDateInput
               value={issuedDate}
-              onChange={(e) => setIssuedDate(e.target.value)}
-              className="w-full px-2.5 py-2 text-xs bg-[#FFFDF7] border border-[#D4C29E] rounded-md font-mono"
+              onChange={setIssuedDate}
+              compact
             />
           </div>
         </div>
@@ -701,8 +706,8 @@ export function AdminPromotionCertSection({
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
                       {cert.averageScore}/100
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#5C4E3D] whitespace-nowrap">
-                      {cert.issuedDate}
+                    <td className="py-2.5 px-3 text-[#5C4E3D] whitespace-nowrap">
+                      {formatIsoToEthiopianAm(cert.issuedDate)}
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">

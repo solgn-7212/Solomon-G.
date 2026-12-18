@@ -25,6 +25,12 @@ import {
   returnPropertyLoan,
   updatePropertyItem,
 } from '../../services/firestoreService';
+import {
+  formatIsoToEthiopianAm,
+  getTodayEthiopianParts,
+  getTodayIsoDate,
+} from '../../utils/ethiopianCalendar';
+import { EthiopianDateInput } from '../EthiopianDateInput';
 
 interface AdminPropertyLendingSectionProps {
   items: PropertyItem[];
@@ -50,18 +56,19 @@ const LOAN_STATUS_LABELS: Record<PropertyLoanStatus, string> = {
 };
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getTodayIsoDate();
 }
 
 function addDaysIso(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return getTodayIsoDate(d);
 }
 
 function generateCode(prefix: string): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
-  const ym = new Date().toISOString().slice(2, 7).replace('-', '');
+  const eth = getTodayEthiopianParts();
+  const ym = `${String(eth.year).slice(-2)}${String(eth.month).padStart(2, '0')}`;
   return `${prefix}-${ym}-${rand}`;
 }
 
@@ -566,29 +573,25 @@ export const AdminPropertyLendingSection: React.FC<AdminPropertyLendingSectionPr
                   className="w-full px-3 py-2 rounded-lg border border-[#DFCFAF] bg-white text-xs font-mono"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-[#4A3E31] mb-1">
-                    የውሰት ቀን
+                    የውሰት ቀን (በኢ.ዘ.)
                   </label>
-                  <input
-                    type="date"
+                  <EthiopianDateInput
                     value={borrowDate}
-                    onChange={(e) => setBorrowDate(e.target.value)}
-                    required
-                    className="w-full px-2 py-2 rounded-lg border border-[#DFCFAF] bg-white text-[11px] font-mono"
+                    onChange={setBorrowDate}
+                    compact
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-[#4A3E31] mb-1">
-                    መመለሻ ቀን
+                    መመለሻ ቀን (በኢ.ዘ.)
                   </label>
-                  <input
-                    type="date"
+                  <EthiopianDateInput
                     value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    required
-                    className="w-full px-2 py-2 rounded-lg border border-[#DFCFAF] bg-white text-[11px] font-mono"
+                    onChange={setDueDate}
+                    compact
                   />
                 </div>
               </div>
@@ -842,17 +845,17 @@ export const AdminPropertyLendingSection: React.FC<AdminPropertyLendingSectionPr
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E5D48] font-mono tabular-nums">
-                          <span>የተወሰደበት፡ {loan.borrowDate}</span>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E5D48]">
+                          <span>የተወሰደበት፡ {formatIsoToEthiopianAm(loan.borrowDate)}</span>
                           <span>·</span>
                           <span className={isOverdue ? 'text-[#8B1E1E] font-bold' : ''}>
-                            መመለሻ ቀን፡ {loan.dueDate}
+                            መመለሻ ቀን፡ {formatIsoToEthiopianAm(loan.dueDate)}
                           </span>
                           {loan.returnDate && (
                             <>
                               <span>·</span>
                               <span className="text-emerald-700 font-bold">
-                                የተመለሰበት፡ {loan.returnDate}
+                                የተመለሰበት፡ {formatIsoToEthiopianAm(loan.returnDate)}
                               </span>
                             </>
                           )}
@@ -937,11 +940,10 @@ export const AdminPropertyLendingSection: React.FC<AdminPropertyLendingSectionPr
                           <option value="returned">ተመልሷል (Returned)</option>
                           <option value="lost">ጠፍቷል (Lost)</option>
                         </select>
-                        <input
-                          type="date"
+                        <EthiopianDateInput
                           value={returnDate}
-                          onChange={(e) => setReturnDate(e.target.value)}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#DFCFAF] bg-white text-xs font-mono"
+                          onChange={setReturnDate}
+                          compact
                         />
                         <input
                           type="text"

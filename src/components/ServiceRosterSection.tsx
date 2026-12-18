@@ -12,6 +12,8 @@ import {
   deleteServiceRosterEntry,
   updateServiceRosterEntry,
 } from '../services/firestoreService';
+import { formatIsoToEthiopianAm, getTodayIsoDate } from '../utils/ethiopianCalendar';
+import { EthiopianDateInput } from './EthiopianDateInput';
 
 interface ServiceRosterSectionProps {
   rosters: ServiceRosterEntry[];
@@ -87,7 +89,7 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getTodayIsoDate();
 
   const filteredRosters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -103,7 +105,8 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
           return false;
         }
         if (q) {
-          const hay = `${r.dutyTitle} ${r.assignedNames} ${r.notes} ${r.dutyDate}`.toLowerCase();
+          const ethDateStr = formatIsoToEthiopianAm(r.dutyDate, { includeWeekday: true });
+          const hay = `${r.dutyTitle} ${r.assignedNames} ${r.notes} ${r.dutyDate} ${ethDateStr}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -241,16 +244,15 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
             {editingId ? 'የተረኛ መደብ ማስተካከያ' : 'አዲስ ሳምንታዊ የተረኛ መደብ መመዝገቢያ'}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-[11px] font-bold text-[#4A3E31] mb-1">
-                የአገልግሎት ቀን
+                የአገልግሎት ቀን (በኢ.ዘ.)
               </label>
-              <input
-                type="date"
+              <EthiopianDateInput
                 value={dutyDate}
-                onChange={(e) => setDutyDate(e.target.value)}
+                onChange={setDutyDate}
+                compact
                 required
-                className="w-full px-3 py-2 rounded-lg border border-[#DFCFAF] bg-white text-xs font-mono"
               />
             </div>
             <div>
@@ -456,7 +458,7 @@ export const ServiceRosterSection: React.FC<ServiceRosterSectionProps> = ({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E5D48]">
                     <span className="inline-flex items-center gap-1 font-mono font-bold text-[#8B1E1E] tabular-nums">
                       <CalendarDays className="w-3.5 h-3.5" />
-                      {item.dutyDate}
+                      {formatIsoToEthiopianAm(item.dutyDate, { includeWeekday: true })}
                     </span>
                     <span>·</span>
                     <span className="font-semibold text-[#143A6B]">

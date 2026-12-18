@@ -21,6 +21,7 @@ import {
   Database,
   Edit3,
   Eye,
+  EyeOff,
   FolderOpen,
   GraduationCap,
   KeyRound,
@@ -38,14 +39,13 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { getTodayEthiopianAm } from '../utils/ethiopianCalendar';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../firebase';
-import {
-  DEPT_WORKSPACE_CONFIGS,
-  SEVEN_DEPARTMENT_KEYS,
-} from '../data/departmentWorkspaces';
+import { DEPT_WORKSPACE_CONFIGS } from '../data/departmentWorkspaces';
 import {
   DEPARTMENT_QUICK_ACTIONS,
   DeptDutyDetail,
@@ -77,6 +77,8 @@ import {
   deleteEvent,
   deleteMezmur,
   deleteTeaching,
+  loginDepartmentWithCredentials,
+  registerDepartmentAccountWithCode,
   seedDepartmentStarterRecords,
   submitDeptAccessRequest,
   subscribeAllStudentNotifications,
@@ -84,6 +86,7 @@ import {
   subscribeAssignmentSubmissionsForStaff,
   subscribeCertificatesForStaff,
   subscribeContributionsForStaff,
+  subscribeDepartmentAccountById,
   subscribeDepartmentLock,
   subscribeDeptRecords,
   subscribeDeptStudentNotifications,
@@ -92,14 +95,22 @@ import {
   subscribePropertyItems,
   subscribePropertyLoans,
   subscribeSpiritualQuestionsForStaff,
+  subscribeStudentDirectory,
   subscribeStudentResultsForStaff,
   subscribeUserDeptAccessRequests,
+  toDepartmentSession,
   updateDeptRecord,
   updateEvent,
   updateMezmur,
   updateTeaching,
   verifyDepartmentPasscode,
+  verifyRegistrationAccessCode,
 } from '../services/firestoreService';
+import {
+  clearDeptSession,
+  loadDeptSession,
+  saveDeptSession,
+} from '../utils/deptSessionStorage';
 import {
   CLASS_LEVEL_LABELS,
   getSubjectLabel,
@@ -124,6 +135,7 @@ import {
   Department,
   DepartmentLock,
   DepartmentMember,
+  DepartmentSession,
   DeptAccessRequest,
   DeptRecord,
   DeptRecordStatus,
@@ -221,6 +233,35 @@ export function DepartmentPortal({
       (user?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
   );
   const isSuperAdmin = isAdmin || isBootstrapped;
+
+  // Standalone Isolated Department Username + Password Session
+  const [deptSession, setDeptSession] = useState<DepartmentSession | null>(() =>
+    loadDeptSession(dept)
+  );
+  const [localStudentDirectory, setLocalStudentDirectory] = useState<StudentDirectoryEntry[]>([]);
+
+  // Isolated Auth Gate State (Login vs 2-step Admin Code Registration)
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPw, setShowLoginPw] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState<string | null>(null);
+  const [regStep, setRegStep] = useState<1 | 2>(1);
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [verifiedCodeInfo, setVerifiedCodeInfo] = useState<{
+    codeId: string;
+    label: string;
+  } | null>(null);
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [regFullName, setRegFullName] = useState('');
+  const [regRoleTitle, setRegRoleTitle] = useState('የክፍሉ አገልጋይ');
+  const [regPhone, setRegPhone] = useState('');
+  const [regUsername, setRegUsername] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPasswordConfirm, setRegPasswordConfirm] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
+  const [showGoogleFallback, setShowGoogleFallback] = useState(false);
 
   const [checkingAccess, setCheckingAccess] = useState(true);
   const [hasAccess, setHasAccess] = useState(false);
@@ -351,6 +392,14 @@ export function DepartmentPortal({
 
   // Reset UI states when switching between departments
   useEffect(() => {
+    setDeptSession(loadDeptSession(dept));
+    setAuthMode('login');
+    setRegStep(1);
+    setAccessCodeInput('');
+    setVerifiedCodeInfo(null);
+    setLoginPassword('');
+    setLoginSuccessBanner(null);
+    setAccessError(null);
     setActiveTab('operations');
     setTaskBoardMode('active');
     setSelectedDutyNumber(1);
@@ -380,6 +429,51 @@ export function DepartmentPortal({
     setConfirmDeleteKey(null);
   }, [dept]);
 
+  // Live verify saved isolated DepartmentSession against Firestore
+  useEffect(() => {
+    const savedUid = deptSession?.uid;
+    if (!savedUid || deptSession?.department !== dept) return;
+    const unsub = subscribeDepartmentAccountById(
+      savedUid,
+      (acc) => {
+        if (!acc || acc.department !== dept || acc.status !== 'approved') {
+          clearDeptSession(dept);
+          setDeptSession(null);
+          if (acc && acc.status === 'suspended') {
+            setAccessError('ይህ የክፍል መለያ በዋና አስተዳዳሪ በጊዜያዊነት ታግዷል።');
+          }
+          return;
+        }
+        const refreshed = toDepartmentSession(acc);
+        saveDeptSession(dept, refreshed);
+        setDeptSession(refreshed);
+      },
+      () => {
+        // Ignore transient offline errors
+      }
+    );
+    return () => unsub();
+  }, [dept, deptSession?.uid, deptSession?.department]);
+
+  const isCodeAuthActive = Boolean(
+    deptSession && deptSession.department === dept && deptSession.status === 'approved'
+  );
+
+  const effectiveUser: User | null = useMemo(() => {
+    if (deptSession && deptSession.department === dept && deptSession.status === 'approved') {
+      return {
+        uid: deptSession.uid,
+        email: deptSession.virtualEmail,
+        displayName: deptSession.fullName,
+        emailVerified: true,
+      } as unknown as User;
+    }
+    return user;
+  }, [deptSession, dept, user]);
+
+  const effectiveStudentDirectory =
+    studentDirectory.length > 0 ? studentDirectory : localStudentDirectory;
+
   // Restore sessionStorage unlock token for this specific department + user
   useEffect(() => {
     if (!user) {
@@ -399,6 +493,12 @@ export function DepartmentPortal({
   useEffect(() => {
     let cancelled = false;
     if (authLoading) return;
+    if (isCodeAuthActive) {
+      setHasAccess(true);
+      setCheckingAccess(false);
+      setAccessError(null);
+      return;
+    }
     if (!user) {
       setHasAccess(false);
       setCheckingAccess(false);
@@ -426,11 +526,11 @@ export function DepartmentPortal({
     return () => {
       cancelled = true;
     };
-  }, [dept, user, isSuperAdmin, authLoading]);
+  }, [dept, user, isSuperAdmin, isCodeAuthActive, authLoading]);
 
   // Subscribe to this user's own access requests when unauthorized
   useEffect(() => {
-    if (authLoading || !user || hasAccess || isSuperAdmin) {
+    if (authLoading || !user || hasAccess || isSuperAdmin || isCodeAuthActive) {
       setUserAccessRequests([]);
       return;
     }
@@ -440,11 +540,11 @@ export function DepartmentPortal({
       () => setUserAccessRequests([])
     );
     return () => unsub();
-  }, [authLoading, user, hasAccess, isSuperAdmin]);
+  }, [authLoading, user, hasAccess, isSuperAdmin, isCodeAuthActive]);
 
-  // Subscribe to this department's optional secret passcode lock
+  // Subscribe to this department's optional secret passcode lock (Google staff only)
   useEffect(() => {
-    if (authLoading || !user || !hasAccess || isSuperAdmin) {
+    if (authLoading || !user || !hasAccess || isSuperAdmin || isCodeAuthActive) {
       setDeptLock(null);
       setDeptLockLoaded(true);
       return;
@@ -462,16 +562,16 @@ export function DepartmentPortal({
       }
     );
     return () => unsub();
-  }, [authLoading, user, hasAccess, isSuperAdmin, dept]);
+  }, [authLoading, user, hasAccess, isSuperAdmin, isCodeAuthActive, dept]);
 
   const otherDeptMembership = useMemo(
     () =>
-      user && !isSuperAdmin
+      user && !isSuperAdmin && !isCodeAuthActive
         ? userDepartmentMemberships.find(
             (m) => m.uid === user.uid && m.department !== dept
           ) || null
         : null,
-    [user, isSuperAdmin, userDepartmentMemberships, dept]
+    [user, isSuperAdmin, isCodeAuthActive, userDepartmentMemberships, dept]
   );
 
   const currentDeptRequest = useMemo(
@@ -481,21 +581,35 @@ export function DepartmentPortal({
 
   const needsPasscode = Boolean(
     !isSuperAdmin &&
+      !isCodeAuthActive &&
       hasAccess &&
       deptLock &&
       unlockedPasscodeHash !== deptLock.passcodeHash
   );
 
   const canReadDeptData = Boolean(
-    user &&
-      hasAccess &&
-      user.email &&
-      (isSuperAdmin || (deptLockLoaded && !needsPasscode))
+    effectiveUser &&
+      effectiveUser.email &&
+      (isCodeAuthActive || (hasAccess && (isSuperAdmin || (deptLockLoaded && !needsPasscode))))
   );
+
+  // Load non-PII approved studentDirectory when signed in via Department Code (no Google Auth)
+  useEffect(() => {
+    if (authLoading || !canReadDeptData || !isCodeAuthActive || user?.emailVerified) {
+      setLocalStudentDirectory([]);
+      return;
+    }
+    const unsub = subscribeStudentDirectory(
+      false,
+      setLocalStudentDirectory,
+      () => setLocalStudentDirectory([])
+    );
+    return () => unsub();
+  }, [authLoading, canReadDeptData, isCodeAuthActive, user?.emailVerified]);
 
   // Subscribe to department records ONLY after authorization + passcode vault unlock
   useEffect(() => {
-    if (authLoading || !canReadDeptData || !user?.email) {
+    if (authLoading || !canReadDeptData || !effectiveUser?.email) {
       setRecords([]);
       setRecordsLoading(false);
       return;
@@ -504,7 +618,7 @@ export function DepartmentPortal({
     setRecordsLoading(true);
     const unsub = subscribeDeptRecords(
       dept,
-      user.email,
+      effectiveUser.email,
       isSuperAdmin,
       (items) => {
         setRecords(items);
@@ -517,11 +631,11 @@ export function DepartmentPortal({
     );
 
     return () => unsub();
-  }, [dept, user, canReadDeptData, isSuperAdmin, authLoading]);
+  }, [dept, effectiveUser, canReadDeptData, isSuperAdmin, authLoading]);
 
   // Subscribe to student notifications sent from this department
   useEffect(() => {
-    if (authLoading || !canReadDeptData || !user) {
+    if (authLoading || !canReadDeptData || !effectiveUser) {
       setDeptNotifications([]);
       return;
     }
@@ -533,16 +647,16 @@ export function DepartmentPortal({
       return () => unsub();
     }
     const unsub = subscribeDeptStudentNotifications(
-      user.uid,
+      effectiveUser.uid,
       (items) => setDeptNotifications(items.filter((n) => n.senderDepartment === dept)),
       () => setDeptNotifications([])
     );
     return () => unsub();
-  }, [authLoading, canReadDeptData, user, isSuperAdmin, dept]);
+  }, [authLoading, canReadDeptData, effectiveUser, isSuperAdmin, dept]);
 
   // Subscribe to Education Dept modules (#2 Certificates, #3 Assignments, #5 Spiritual Q&A)
   useEffect(() => {
-    if (authLoading || !canReadDeptData || !user?.email || dept !== 'education_training') {
+    if (authLoading || !canReadDeptData || !effectiveUser?.email || dept !== 'education_training') {
       setDeptAssignments([]);
       setDeptAssignmentSubs([]);
       setDeptCertificates([]);
@@ -551,7 +665,7 @@ export function DepartmentPortal({
       setDeptExams([]);
       return;
     }
-    const staffEmail = user.email.trim().toLowerCase();
+    const staffEmail = effectiveUser.email.trim().toLowerCase();
     const unsubAssign = subscribeAssignmentsForStaff(
       staffEmail,
       isSuperAdmin,
@@ -596,18 +710,19 @@ export function DepartmentPortal({
       unsubQa();
       unsubExams();
     };
-  }, [authLoading, canReadDeptData, user, isSuperAdmin, dept]);
+  }, [authLoading, canReadDeptData, effectiveUser, isSuperAdmin, dept]);
 
   // Subscribe to Finance Dept module (#4 Member Contributions & Receipts + Property Lending)
   useEffect(() => {
-    if (authLoading || !canReadDeptData || !user?.email || dept !== 'finance_property') {
+    if (authLoading || !canReadDeptData || !effectiveUser?.email || dept !== 'finance_property') {
       setDeptContributions([]);
       setDeptPaymentSubmissions([]);
       setDeptPropertyItems([]);
       setDeptPropertyLoans([]);
       return;
     }
-    const staffEmail = user.email.trim().toLowerCase();
+    const staffEmail = effectiveUser.email.trim().toLowerCase();
+    const staffOpts = { staffEmail, isBootstrapped: isSuperAdmin };
     const unsubContrib = subscribeContributionsForStaff(
       staffEmail,
       isSuperAdmin,
@@ -616,15 +731,21 @@ export function DepartmentPortal({
     );
     const unsubPaymentSubs = subscribeFinancePaymentSubmissions(
       setDeptPaymentSubmissions,
-      () => setDeptPaymentSubmissions([])
+      () => setDeptPaymentSubmissions([]),
+      200,
+      staffOpts
     );
     const unsubPropItems = subscribePropertyItems(
       setDeptPropertyItems,
-      () => setDeptPropertyItems([])
+      () => setDeptPropertyItems([]),
+      300,
+      staffOpts
     );
     const unsubPropLoans = subscribePropertyLoans(
       setDeptPropertyLoans,
-      () => setDeptPropertyLoans([])
+      () => setDeptPropertyLoans([]),
+      200,
+      staffOpts
     );
     return () => {
       unsubContrib();
@@ -632,11 +753,90 @@ export function DepartmentPortal({
       unsubPropItems();
       unsubPropLoans();
     };
-  }, [authLoading, canReadDeptData, user, isSuperAdmin, dept]);
+  }, [authLoading, canReadDeptData, effectiveUser, isSuperAdmin, dept]);
 
   const clearFeedback = () => {
     setActionError(null);
     setActionNotice(null);
+  };
+
+  const handlePortalSignOut = async () => {
+    clearDeptSession(dept);
+    setDeptSession(null);
+    if (user) {
+      await onSignOut();
+    }
+  };
+
+  const handleVerifyDeptAccessCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccessError(null);
+    setVerifyingCode(true);
+    try {
+      const info = await verifyRegistrationAccessCode(accessCodeInput, 'department', dept);
+      setVerifiedCodeInfo({ codeId: info.codeId, label: info.label });
+      setRegStep(2);
+    } catch (err) {
+      setAccessError(
+        err instanceof Error ? err.message : 'የክፍሉን መግቢያ ኮድ ማረጋገጥ አልተቻለም።'
+      );
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
+  const handleRegisterDeptAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccessError(null);
+    if (regPassword.trim() !== regPasswordConfirm.trim()) {
+      setAccessError('ሁለቱ የይለፍ ቃሎች (Password) አልተመሳሰሉም።');
+      return;
+    }
+    setRegBusy(true);
+    try {
+      const created = await registerDepartmentAccountWithCode({
+        accessCode: accessCodeInput,
+        department: dept,
+        username: regUsername,
+        password: regPassword,
+        fullName: regFullName,
+        roleTitle: regRoleTitle,
+        phone: regPhone,
+      });
+      setLoginUsername(created.username);
+      setLoginPassword('');
+      setAuthMode('login');
+      setRegStep(1);
+      setAccessCodeInput('');
+      setVerifiedCodeInfo(null);
+      setRegPassword('');
+      setRegPasswordConfirm('');
+      setLoginSuccessBanner(
+        `ምዝገባዎ ለ«${cfg.nameAm}» በተሳካ ሁኔታ ተጠናቋል! አሁን በተጠቃሚ ስምዎ (${created.username}) እና በይለፍ ቃልዎ ይግቡ።`
+      );
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : 'ምዝገባውን ማጠናቀቅ አልተቻለም።');
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleDeptUsernameLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccessError(null);
+    setLoginSuccessBanner(null);
+    setLoginBusy(true);
+    try {
+      const acc = await loginDepartmentWithCredentials(dept, loginUsername, loginPassword);
+      const sess = toDepartmentSession(acc);
+      saveDeptSession(dept, sess);
+      setDeptSession(sess);
+      setLoginPassword('');
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : 'መግባት አልተቻለም።');
+    } finally {
+      setLoginBusy(false);
+    }
   };
 
   const handleLoginClick = async () => {
@@ -732,7 +932,7 @@ export function DepartmentPortal({
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const list = [user?.email || '', BOOTSTRAPPED_ADMIN_EMAIL, ...extras].filter(Boolean);
+    const list = [effectiveUser?.email || '', BOOTSTRAPPED_ADMIN_EMAIL, ...extras].filter(Boolean);
     return Array.from(new Set(list)).slice(0, 10);
   };
 
@@ -1208,7 +1408,7 @@ export function DepartmentPortal({
     setRDateLabel('ኅዳር 2019 ዓ.ም.');
     setRMetricLabel(spec.metricOptions?.[0] || '');
     setRAmount(0);
-    setROwnerName(user?.displayName || '');
+    setROwnerName(effectiveUser?.displayName || '');
     setRSharedEmails('');
     setRecordFormOpen(true);
   };
@@ -1225,7 +1425,7 @@ export function DepartmentPortal({
     setRDateLabel('ኅዳር 2019 ዓ.ም.');
     setRMetricLabel(spec.metricOptions?.[0] || '');
     setRAmount(0);
-    setROwnerName(user?.displayName || '');
+    setROwnerName(effectiveUser?.displayName || '');
     setRSharedEmails('');
     setRecordFormOpen(true);
   };
@@ -1243,7 +1443,7 @@ export function DepartmentPortal({
     setROwnerName(rec.ownerName);
     const extras = (rec.authorizedEmails || []).filter(
       (em) =>
-        em.toLowerCase() !== (user?.email || '').toLowerCase() &&
+        em.toLowerCase() !== (effectiveUser?.email || '').toLowerCase() &&
         em.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
     );
     setRSharedEmails(extras.join(', '));
@@ -1267,13 +1467,13 @@ export function DepartmentPortal({
     setRDateLabel('ኅዳር 2019 ዓ.ም.');
     setRMetricLabel(spec.metricOptions?.[0] || '');
     setRAmount(0);
-    setROwnerName(user?.displayName || '');
+    setROwnerName(effectiveUser?.displayName || '');
     setRSharedEmails('');
     setRecordFormOpen(true);
   };
 
   const handleToggleArchiveStatus = async (rec: DeptRecord) => {
-    if (!user) return;
+    if (!effectiveUser) return;
     clearFeedback();
     setArchivingRecordId(rec.id);
     const nextStatus: DeptRecordStatus = isActiveTaskStatus(rec.status)
@@ -1313,7 +1513,7 @@ export function DepartmentPortal({
 
   const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!effectiveUser) return;
     clearFeedback();
     setSaving(true);
     try {
@@ -1334,7 +1534,7 @@ export function DepartmentPortal({
       if (editingRecordId) {
         await updateDeptRecord(editingRecordId, payload);
       } else {
-        await createDeptRecord(user.uid, payload);
+        await createDeptRecord(effectiveUser.uid, payload);
       }
       setRecordFormOpen(false);
       setTaskBoardMode(isActiveTaskStatus(rStatus) ? 'active' : 'archive');
@@ -1348,11 +1548,11 @@ export function DepartmentPortal({
   };
 
   const handleSeedDeptRecords = async () => {
-    if (!user) return;
+    if (!effectiveUser) return;
     clearFeedback();
     setSeeding(true);
     try {
-      await seedDepartmentStarterRecords(dept, user.uid, buildAuthorizedEmails(''));
+      await seedDepartmentStarterRecords(dept, effectiveUser.uid, buildAuthorizedEmails(''));
       setActionNotice(
         pickLang(
           lang,
@@ -1413,7 +1613,7 @@ export function DepartmentPortal({
       setTLessonOrder(Math.min(999, maxOrder + 1));
       setTStatus('published');
       setTLinkedExamId('');
-      setTAuthorName(user?.displayName || 'የትምህርት እና ስልጠና ክፍል');
+      setTAuthorName(effectiveUser?.displayName || 'የትምህርት እና ስልጠና ክፍል');
       setTMinutes(5);
       setTDate('2019 ዓ.ም.');
       setTFeatured(false);
@@ -1477,14 +1677,14 @@ export function DepartmentPortal({
 
   const handleSavePublicModule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!effectiveUser) return;
     clearFeedback();
     setSaving(true);
     try {
       if (dept === 'education_training') {
         const cleanBody = tBodyAm.trim();
         const derivedSummary = tSummaryAm.trim() || cleanBody.slice(0, 160);
-        const cleanAuthor = tAuthorName.trim() || user.displayName || 'የትምህርት ክፍል';
+        const cleanAuthor = tAuthorName.trim() || effectiveUser.displayName || 'የትምህርት ክፍል';
         const cleanDate = tDate.trim() || '2019 ዓ.ም.';
         const payload = {
           titleAm: tTitleAm,
@@ -1508,7 +1708,7 @@ export function DepartmentPortal({
         if (editingModuleId) {
           await updateTeaching(editingModuleId, payload);
         } else {
-          await createTeaching(user.uid, payload);
+          await createTeaching(effectiveUser.uid, payload);
         }
         setModuleFormOpen(false);
         setActionNotice('በሞባይል አፑ እና በዋናው ድረ-ገጽ ላይ ተቀምጧል።');
@@ -1537,7 +1737,7 @@ export function DepartmentPortal({
           composerEn: cleanComposer,
         };
         if (editingModuleId) await updateMezmur(editingModuleId, payload);
-        else await createMezmur(user.uid, payload);
+        else await createMezmur(effectiveUser.uid, payload);
       } else if (dept === 'program_gubae') {
         const payload = {
           titleAm: eTitleAm,
@@ -1553,7 +1753,7 @@ export function DepartmentPortal({
           isHighlighted: eHighlighted,
         };
         if (editingModuleId) await updateEvent(editingModuleId, payload);
-        else await createEvent(user.uid, payload);
+        else await createEvent(effectiveUser.uid, payload);
       }
       setModuleFormOpen(false);
       setActionNotice('በዋናው ድረ-ገጽ ላይ ተቀምጧል።');
@@ -1584,7 +1784,10 @@ export function DepartmentPortal({
   // =========================================================================
   // RENDER 1: LOADING STATE
   // =========================================================================
-  if (authLoading || (user && (checkingAccess || (hasAccess && !isSuperAdmin && !deptLockLoaded)))) {
+  if (
+    !isCodeAuthActive &&
+    (authLoading || (user && (checkingAccess || (hasAccess && !isSuperAdmin && !deptLockLoaded))))
+  ) {
     return (
       <div className="min-h-screen brana-desk flex items-center justify-center p-4 sm:p-8">
         <BranaBookFrame className="max-w-md w-full" spineClassName="w-4 sm:w-5" tickCount={3}>
@@ -1608,46 +1811,46 @@ export function DepartmentPortal({
   }
 
   // =========================================================================
-  // RENDER 2: DEDICATED INDIVIDUAL DEPARTMENT LOGIN PAGE (!user)
+  // RENDER 2: ISOLATED SINGLE DEPARTMENT AUTH GATE (CODE -> REGISTER -> LOGIN)
   // =========================================================================
-  if (!user) {
+  if (!effectiveUser) {
     return (
       <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-3 sm:p-6 lg:p-8">
         <BranaBookFrame className="max-w-5xl w-full" spineClassName="w-4 sm:w-6" tickCount={5}>
           <div className="flex-1 brana-page p-4 sm:p-6 lg:p-8 space-y-6">
-              {/* Top Book Folio Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('home')}
-                  className="text-xs font-medium text-[#5C4E3D] hover:text-[#0B53A6] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>{t.admin.backToSite}</span>
-                </button>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-mono font-bold text-[#8B1E1E] tabular-nums">
-                    ❖ ክፍል {cfg.code}
-                  </span>
-                  <span className="text-[#D4C29E]">·</span>
-                  <span className="font-semibold text-[#0B53A6] truncate">{t.brandShort}</span>
-                </div>
+            {/* Top Book Folio Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DFCFAF] pb-3">
+              <button
+                type="button"
+                onClick={() => onNavigate('home')}
+                className="text-xs font-medium text-[#5C4E3D] hover:text-[#0B53A6] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{t.admin.backToSite}</span>
+              </button>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono font-bold text-[#8B1E1E] tabular-nums">
+                  ❖ ክፍል {cfg.code}
+                </span>
+                <span className="text-[#D4C29E]">·</span>
+                <span className="font-semibold text-[#0B53A6] truncate">{t.brandShort}</span>
               </div>
+            </div>
 
-              {/* Open Book Spread: Capabilities Folio + Login Folio */}
-              <div className="border-2 border-[#8B1E1E]/25 rounded-lg bg-[#FFFDF7]/95 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
-                {/* Left Folio: Department Scope & What Works Inside */}
-                <div className="lg:col-span-7 p-6 sm:p-8 bg-[#FBF4E2]/70 border-b lg:border-b-0 lg:border-r border-[#DFCFAF] space-y-5">
-                  <div>
-                    <p className="font-mono text-xs font-bold text-[#8B1E1E] tabular-nums mb-1.5">
-                      ❖ {pickLang(lang, `ምድብ ሦስት · ክፍል ${cfg.code}`, `Category 3 · Dept ${cfg.code}`)} ❖
-                    </p>
-                    <h1 className="text-2xl sm:text-3xl font-bold text-[#0B53A6] font-editorial leading-snug flex items-center gap-2.5">
-                      <span>{cfg.nameAm}</span>
-                      <EthiopianCrossMark className="w-6 h-6 shrink-0" />
-                    </h1>
-                    <ManuscriptFiligreeDivider compact className="mt-1.5 max-w-xs" />
-                  </div>
+            {/* Open Book Spread: Capabilities Folio + Isolated Dept Auth Folio */}
+            <div className="border-2 border-[#8B1E1E]/25 rounded-lg bg-[#FFFDF7]/95 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+              {/* Left Folio: Department Scope & What Works Inside */}
+              <div className="lg:col-span-6 p-6 sm:p-8 bg-[#FBF4E2]/70 border-b lg:border-b-0 lg:border-r border-[#DFCFAF] space-y-5">
+                <div>
+                  <p className="font-mono text-xs font-bold text-[#8B1E1E] tabular-nums mb-1.5">
+                    ❖ ክፍል {cfg.code} · ራሱን የቻለ የሥራ መድረክ ❖
+                  </p>
+                  <h1 className="text-2xl sm:text-3xl font-bold text-[#0B53A6] font-editorial leading-snug flex items-center gap-2.5">
+                    <span>{cfg.nameAm}</span>
+                    <EthiopianCrossMark className="w-6 h-6 shrink-0" />
+                  </h1>
+                  <ManuscriptFiligreeDivider compact className="mt-1.5 max-w-xs" />
+                </div>
 
                 <p className="text-sm text-[#4A3E31] leading-relaxed">{cfg.loginSubtitleAm}</p>
 
@@ -1669,59 +1872,306 @@ export function DepartmentPortal({
                 </div>
               </div>
 
-              {/* Right Folio: Dedicated Department Login Form */}
-              <div className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center space-y-5 bg-[#FFFDF7]">
-                <div className="space-y-2">
-                  <div className="inline-flex items-center gap-2 text-xs font-bold text-[#8B1E1E]">
-                    <Lock className="w-4 h-4" />
-                    <span>{pickLang(lang, 'የክፍሉ አገልጋዮች መግቢያ', 'Department Staff Sign In')}</span>
-                  </div>
-                  <h2 className="text-lg font-bold text-[#0B53A6] font-editorial">
-                    {pickLang(lang, `ወደ ${cfg.nameAm} ይግቡ`, `Sign in to ${cfg.nameEn}`)}
-                  </h2>
-                  <p className="text-xs text-[#4A3E31] leading-relaxed">
-                    {pickLang(
-                      lang,
-                      'በክፍሉ የተመደቡ አገልጋዮች እና ዋናው አስተዳዳሪ በGoogle መለያቸው በመግባት የክፍሉን ሥራ ማስተዳደር ይችላሉ።',
-                      'Assigned department staff and parish administrators can sign in with their verified Google account to open this workspace.'
-                    )}
-                  </p>
+              {/* Right Folio: Code -> Username/Password Registration & Login */}
+              <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-center space-y-5 bg-[#FFFDF7]">
+                {/* Mode Tabs */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F4EFE4] border border-[#DFCFAF] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setAccessError(null);
+                    }}
+                    className={`py-2 px-3 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      authMode === 'login'
+                        ? 'bg-[#0B53A6] text-white shadow-xs'
+                        : 'text-[#4A3E31] hover:text-[#1F1915]'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>መግቢያ (Login)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register');
+                      setAccessError(null);
+                      setLoginSuccessBanner(null);
+                    }}
+                    className={`py-2 px-3 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      authMode === 'register'
+                        ? 'bg-[#8B1E1E] text-white shadow-xs'
+                        : 'text-[#4A3E31] hover:text-[#1F1915]'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>አዲስ ምዝገባ (በኮድ)</span>
+                  </button>
                 </div>
 
+                {loginSuccessBanner && (
+                  <div className="border border-emerald-700/35 bg-emerald-50 text-emerald-900 rounded-md p-3 text-xs leading-relaxed">
+                    {loginSuccessBanner}
+                  </div>
+                )}
+
                 {accessError && (
-                  <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md p-3 text-xs">
+                  <div className="border border-[#8B1E1E]/35 bg-[#FDF2F2] text-[#8B1E1E] rounded-md p-3 text-xs leading-relaxed">
                     {accessError}
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={signInBusy}
-                  onClick={handleLoginClick}
-                  className="w-full px-5 py-3 text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer"
-                >
-                  <span>
-                    {signInBusy
-                      ? pickLang(lang, 'በመግባት ላይ...', 'Signing in...')
-                      : pickLang(lang, 'በGoogle ይግቡ', 'Sign in with Google')}
-                  </span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                {authMode === 'login' ? (
+                  <form onSubmit={handleDeptUsernameLogin} className="space-y-4">
+                    <div>
+                      <h2 className="text-lg font-bold text-[#0B53A6] font-editorial">
+                        ወደ {cfg.nameAm} ይግቡ
+                      </h2>
+                      <p className="text-xs text-[#5C4E3D] mt-0.5">
+                        ከአስተዳዳሪ በተሰጠዎት ኮድ ከተመዘገቡ በኋላ በተጠቃሚ ስምዎ (Username) እና የይለፍ ቃልዎ ይግቡ።
+                      </p>
+                    </div>
 
-                <div className="pt-4 border-t border-[#DFCFAF] text-xs text-[#5C4E3D] space-y-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-bold text-[#4A3E31]">
+                        የተጠቃሚ ስም (Username) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={32}
+                        autoComplete="username"
+                        value={loginUsername}
+                        onChange={(e) => setLoginUsername(e.target.value)}
+                        placeholder="ለምሳሌ፦ abebe_mezmur"
+                        className="w-full h-10 px-3 text-sm font-mono bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915] focus:border-[#0B53A6] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-bold text-[#4A3E31]">
+                        የይለፍ ቃል (Password) *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showLoginPw ? 'text' : 'password'}
+                          required
+                          minLength={4}
+                          maxLength={64}
+                          autoComplete="current-password"
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="የይለፍ ቃልዎን ያስገቡ..."
+                          className="w-full h-10 pl-3 pr-10 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915] focus:border-[#0B53A6] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPw((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5C4E3D] hover:text-[#1F1915] cursor-pointer"
+                          aria-label="Toggle password visibility"
+                        >
+                          {showLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loginBusy}
+                      className="w-full px-5 py-2.5 text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>{loginBusy ? 'በማረጋገጥ ላይ...' : `ወደ ${cfg.nameAm} ግባ`}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </form>
+                ) : regStep === 1 ? (
+                  <form onSubmit={handleVerifyDeptAccessCode} className="space-y-4">
+                    <div>
+                      <p className="text-[11px] font-bold text-[#8B1E1E]">
+                        ደረጃ 1 ከ 2 · ከአስተዳዳሪ የተሰጠ የክፍል መግቢያ ኮድ
+                      </p>
+                      <h2 className="text-lg font-bold text-[#0B53A6] font-editorial mt-0.5">
+                        የ{cfg.nameAm} ኮድ ያስገቡ
+                      </h2>
+                      <p className="text-xs text-[#5C4E3D] mt-0.5">
+                        ከዋና አስተዳዳሪ የተሰጠዎትን የዚህ ክፍል መግቢያ ኮድ ሲያስገቡ የምዝገባ ቅጹ ይከፈትልዎታል።
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-bold text-[#4A3E31]">
+                        የክፍል መግቢያ ኮድ (Department Access Code) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={6}
+                        maxLength={40}
+                        value={accessCodeInput}
+                        onChange={(e) => setAccessCodeInput(e.target.value.toUpperCase())}
+                        placeholder="ለምሳሌ፦ DTKM-EDU-1234-5678"
+                        className="w-full h-11 px-3 text-sm font-mono tracking-wider bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915] focus:border-[#0B53A6] focus:outline-none"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={verifyingCode}
+                      className="w-full px-5 py-2.5 text-sm font-semibold bg-[#8B1E1E] text-white rounded-md hover:bg-[#731818] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>{verifyingCode ? 'በማረጋገጥ ላይ...' : 'ኮዱን አረጋግጥና ቀጥል'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleRegisterDeptAccount} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-700/30 rounded-md px-3 py-2 text-xs text-emerald-900">
+                      <span className="font-semibold inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>ኮድ ተረጋግጧል ({verifiedCodeInfo?.label || cfg.nameAm})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegStep(1);
+                          setVerifiedCodeInfo(null);
+                        }}
+                        className="underline font-semibold cursor-pointer"
+                      >
+                        ኮድ ቀይር
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] font-bold text-[#8B1E1E]">
+                      ደረጃ 2 ከ 2 · መለያ (Username &amp; Password) ይፍጠሩ
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2 space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">ሙሉ ስም *</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={100}
+                          value={regFullName}
+                          onChange={(e) => setRegFullName(e.target.value)}
+                          placeholder="ሙሉ ስም..."
+                          className="w-full h-9 px-3 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">በክፍሉ ድርሻ *</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={80}
+                          value={regRoleTitle}
+                          onChange={(e) => setRegRoleTitle(e.target.value)}
+                          placeholder="ለምሳሌ፦ የክፍሉ ሰብሳቢ / ጸሐፊ"
+                          className="w-full h-9 px-3 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">ስልክ ቁጥር (አማራጭ)</label>
+                        <input
+                          type="tel"
+                          maxLength={25}
+                          value={regPhone}
+                          onChange={(e) => setRegPhone(e.target.value)}
+                          placeholder="09..."
+                          className="w-full h-9 px-3 text-sm font-mono bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">
+                          የተጠቃሚ ስም (Username — የእንግሊዝኛ ፊደል/ቁጥር) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          maxLength={32}
+                          pattern="[A-Za-z0-9_-]{3,32}"
+                          value={regUsername}
+                          onChange={(e) => setRegUsername(e.target.value)}
+                          placeholder="ለምሳሌ፦ abebe_edu1 (ቢያንስ 3 ፊደል)"
+                          className="w-full h-9 px-3 text-sm font-mono bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">የይለፍ ቃል (Password) *</label>
+                        <input
+                          type="password"
+                          required
+                          minLength={4}
+                          maxLength={64}
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="ቢያንስ 4 ፊደላት/ቁጥሮች"
+                          className="w-full h-9 px-3 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#4A3E31]">የይለፍ ቃል ያረጋግጡ *</label>
+                        <input
+                          type="password"
+                          required
+                          minLength={4}
+                          maxLength={64}
+                          value={regPasswordConfirm}
+                          onChange={(e) => setRegPasswordConfirm(e.target.value)}
+                          placeholder="ድጋሚ ያስገቡ"
+                          className="w-full h-9 px-3 text-sm bg-[#FFFDF7] border border-[#D4C29E] rounded-md text-[#1F1915]"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={regBusy}
+                      className="w-full px-5 py-2.5 text-sm font-semibold bg-[#0B53A6] text-white rounded-md hover:bg-[#09458B] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>{regBusy ? 'በመመዝገብ ላይ...' : 'ምዝገባውን አጠናቅቅ'}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </form>
+                )}
+
+                {/* Secondary Google Staff Option & Strict Isolation Notice */}
+                <div className="pt-4 border-t border-[#DFCFAF] text-xs text-[#5C4E3D] space-y-2.5">
                   <p className="inline-flex items-center gap-1.5 font-semibold text-[#8B1E1E]">
                     <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      ጥብቅ ክፍል-ተኮር መግቢያ፦ እያንዳንዱ ክፍል የራሱ የተናጠል መዳረሻና ምስጢር ኮድ አለው።
+                      ጥብቅ ክፍል-ተኮር መግቢያ፦ ይህ መድረክ ለ{cfg.nameAm} ብቻ የተለየ ነው፤ ሌሎች ክፍላትንም ሆነ አስተዳደርን አይከፍትም።
                     </span>
                   </p>
-                  <p>
-                    {pickLang(
-                      lang,
-                      'የዚህ ክፍል አገልጋይ ፍቃድ ለማግኘት በGoogle ከገቡ በኋላ የመዳረሻ ጥያቄ ለዋናው አስተዳዳሪ (1 ዋና አስተዳዳሪ) መላክ ይችላሉ።',
-                      'Sign in with Google to submit an access request to the single Chief Admin.'
-                    )}
-                  </p>
+
+                  {!showGoogleFallback ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowGoogleFallback(true)}
+                      className="text-[11px] font-semibold text-[#0B53A6] hover:underline cursor-pointer"
+                    >
+                      በGoogle የተመደቡ ቀዳሚ የክፍል አገልጋዮች / ዋና አስተዳዳሪ መግቢያ →
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={signInBusy}
+                      onClick={handleLoginClick}
+                      className="w-full px-4 py-2 text-xs font-semibold bg-[#FBF4E2] border border-[#D4C29E] text-[#1F1915] rounded-md hover:bg-[#F3E7C9] disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>{signInBusy ? 'በመግባት ላይ...' : 'በGoogle ይግቡ'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1732,9 +2182,9 @@ export function DepartmentPortal({
   }
 
   // =========================================================================
-  // RENDER 3: SIGNED IN BUT NOT AUTHORIZED FOR THIS DEPARTMENT
+  // RENDER 3: SIGNED IN (GOOGLE) BUT NOT AUTHORIZED FOR THIS DEPARTMENT
   // =========================================================================
-  if (!hasAccess) {
+  if (!hasAccess && !isCodeAuthActive && user) {
     return (
       <div className="min-h-screen brana-desk text-[#1F1915] flex items-center justify-center p-4 sm:p-8">
         <BranaBookFrame className="max-w-lg w-full" spineClassName="w-4 sm:w-6" tickCount={4}>
@@ -1980,8 +2430,8 @@ export function DepartmentPortal({
             {/* Streamlined Brana Department Sidebar */}
             <aside className="w-full lg:w-64 shrink-0 bg-[#FBF4E2]/90 border-b lg:border-b-0 lg:border-r border-[#DFCFAF] flex flex-col">
               <div className="px-4 h-16 bg-[#0B53A6] text-white border-b border-[#073B7A] flex items-center gap-3">
-                <span className="w-9 h-9 rounded-full bg-[#FBF4E2] border-2 border-[#C9973E] flex items-center justify-center shrink-0">
-                  <EthiopianCrossMark className="w-5 h-5" />
+                <span className="w-10 h-10 rounded-full bg-[#FBF4E2] border-2 border-[#C9973E] overflow-hidden flex items-center justify-center shrink-0">
+                  <EthiopianCrossMark className="w-full h-full border-0" />
                 </span>
                 <div className="min-w-0">
                   <p className="font-mono text-[11px] font-semibold text-amber-200/95 tabular-nums truncate">
@@ -2234,63 +2684,36 @@ export function DepartmentPortal({
               </button>
             </nav>
 
-            {/* Quick 7-Department Switcher ONLY for Single Super Admin; Strict Isolation Card for Dept Staff */}
-            {isSuperAdmin ? (
-              <div className="p-3 hidden lg:block flex-1 overflow-y-auto">
-                <p className="px-2 text-[11px] font-bold text-[#8B1E1E] mb-2">
-                  ❖ {pickLang(lang, 'ዋና አስተዳዳሪ — 7ቱ ክፍላት', 'Admin — 7 Depts')}
+            {/* Strict Single-Department Isolation Badge (NO 7-dept switcher, NO Admin link) */}
+            <div className="p-4 hidden lg:flex flex-1 flex-col justify-between gap-3">
+              <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3.5 space-y-2 text-xs">
+                <p className="font-bold text-[#8B1E1E] inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>በክፍል {cfg.code} ብቻ የተገደበ</span>
                 </p>
-                <div className="space-y-1">
-                  {SEVEN_DEPARTMENT_KEYS.map((key) => {
-                    const item = DEPT_WORKSPACE_CONFIGS[key];
-                    const isCurrent = key === dept;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => onNavigate(`dept/${key}`)}
-                        className={`w-full text-left px-2.5 py-2 rounded-md text-xs transition-colors flex items-center gap-2 cursor-pointer ${
-                          isCurrent
-                            ? 'bg-[#FFFDF7] border border-[#0B53A6]/45 text-[#0B53A6] font-bold shadow-xs'
-                            : 'text-[#4A3E31] hover:bg-[#EAD4A2]/55 hover:text-[#1F1915]'
-                        }`}
-                      >
-                        <span className="font-mono text-[11px] tabular-nums text-[#8B1E1E]">
-                          {item.code}
-                        </span>
-                        <span className="truncate">{pickLang(lang, item.nameAm, item.nameEn)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <p className="text-[#5C4E3D] leading-relaxed">
+                  ጥብቅ መለያየት፦ ይህ መድረክ <strong>{cfg.nameAm}</strong>ን ብቻ እንዲያስተዳድር የተወሰነ ነው፤ ወደ ሌሎች ክፍላት ወይም አስተዳደር መግባት አይችልም።
+                </p>
+                {deptLock && !isSuperAdmin && !isCodeAuthActive && (
+                  <button
+                    type="button"
+                    onClick={handleLockDeptVault}
+                    className="w-full mt-1 px-2.5 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>የክፍሉን መድረክ ቆልፍ</span>
+                  </button>
+                )}
               </div>
-            ) : (
-              <div className="p-4 hidden lg:flex flex-1 flex-col justify-between gap-3">
-                <div className="bg-[#FFFDF7] border border-[#DFCFAF] rounded-md p-3.5 space-y-2 text-xs">
-                  <p className="font-bold text-[#8B1E1E] inline-flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>በክፍል {cfg.code} ብቻ የተገደበ</span>
-                  </p>
-                  <p className="text-[#5C4E3D] leading-relaxed">
-                    ጥብቅ መለያየት፦ ይህ መለያ <strong>{cfg.nameAm}</strong>ን ብቻ እንዲያስተዳድር የተወሰነ ነው፤ ሌሎችን ክፍላት መክፈት አይችልም።
-                  </p>
-                  {deptLock && (
-                    <button
-                      type="button"
-                      onClick={handleLockDeptVault}
-                      className="w-full mt-1 px-2.5 py-1.5 text-xs font-semibold bg-[#FDF2F2] border border-[#8B1E1E]/35 text-[#8B1E1E] rounded hover:bg-red-100/60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>የክፍሉን መድረክ ቆልፍ</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            </div>
 
             {/* Bottom User Bar */}
             <div className="p-3.5 border-t border-[#DFCFAF] hidden lg:block space-y-2.5 bg-[#F4E5C2]/65">
-              <div className="text-xs text-[#4A3E31] truncate px-1">{user.email}</div>
+              <div className="text-xs text-[#4A3E31] truncate px-1">
+                {deptSession
+                  ? `${deptSession.fullName} (@${deptSession.username})`
+                  : effectiveUser.email}
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -2300,20 +2723,9 @@ export function DepartmentPortal({
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>{pickLang(lang, 'ዋና ገጽ', 'Site')}</span>
                 </button>
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('admin')}
-                    className="px-3 py-2 text-xs font-semibold bg-[#FFFDF7] border border-[#DFCFAF] rounded-md text-[#0B53A6] hover:bg-[#FDF1D6] inline-flex items-center gap-1 transition-colors cursor-pointer"
-                    title={t.admin.title}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>አስተዳደር</span>
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={onSignOut}
+                  onClick={handlePortalSignOut}
                   title={t.register.signOut}
                   className="p-2 bg-[#FFFDF7] border border-[#DFCFAF] rounded-md text-[#4A3E31] hover:text-[#8B1E1E] hover:bg-[#FDF2F2] transition-colors cursor-pointer"
                 >
@@ -2357,7 +2769,7 @@ export function DepartmentPortal({
                 </button>
                 <button
                   type="button"
-                  onClick={onSignOut}
+                  onClick={handlePortalSignOut}
                   className="lg:hidden p-1.5 bg-[#FFFDF7] border border-[#DFCFAF] rounded-md text-[#4A3E31] cursor-pointer"
                   title={t.register.signOut}
                 >
@@ -2379,8 +2791,8 @@ export function DepartmentPortal({
                   <p className="text-[11pt] font-bold text-[#111827]">
                     ክፍል {cfg.code} · {cfg.nameAm} — ይፋዊ የሥራ እና የሪፖርት ሰነድ
                   </p>
-                  <p className="text-[9pt] text-[#4B5563] font-mono tabular-nums">
-                    የታተመበት ቀን፦ {new Date().toLocaleDateString('en-GB', { year: 'numeric', month: 'short', day: 'numeric' })}
+                  <p className="text-[9pt] text-[#4B5563]">
+                    የታተመበት ቀን፦ {getTodayEthiopianAm(true)}
                   </p>
                 </div>
 
@@ -5118,9 +5530,9 @@ export function DepartmentPortal({
           {activeTab === 'attendance' && (
             <DepartmentAttendancePanel
               dept={dept}
-              user={user}
+              user={effectiveUser}
               isSuperAdmin={isSuperAdmin}
-              studentDirectory={studentDirectory}
+              studentDirectory={effectiveStudentDirectory}
             />
           )}
 
@@ -5129,20 +5541,20 @@ export function DepartmentPortal({
              =============================================================== */}
           {activeTab === 'exams' && dept === 'education_training' && (
             <EducationExamManager
-              user={user}
+              user={effectiveUser}
               isBootstrapped={isSuperAdmin}
               registrations={registrations}
-              studentDirectory={studentDirectory}
+              studentDirectory={effectiveStudentDirectory}
             />
           )}
 
           {activeTab === 'assignments' && dept === 'education_training' && (
             <AdminAssignmentsSection
-              user={user}
+              user={effectiveUser}
               assignments={deptAssignments}
               submissions={deptAssignmentSubs}
               studentAccounts={[]}
-              studentDirectory={studentDirectory}
+              studentDirectory={effectiveStudentDirectory}
               onNotice={(msg) => {
                 setActionError(null);
                 setActionNotice(msg);
@@ -5156,11 +5568,11 @@ export function DepartmentPortal({
 
           {activeTab === 'promotion_certs' && dept === 'education_training' && (
             <AdminPromotionCertSection
-              user={user}
+              user={effectiveUser}
               isBootstrapped={isSuperAdmin}
               certificates={deptCertificates}
               studentAccounts={[]}
-              studentDirectory={studentDirectory}
+              studentDirectory={effectiveStudentDirectory}
               studentResults={deptStudentResults}
               onNotice={(msg) => {
                 setActionError(null);
@@ -5175,7 +5587,7 @@ export function DepartmentPortal({
 
           {activeTab === 'qa_desk' && dept === 'education_training' && (
             <AdminSpiritualQaSection
-              user={user}
+              user={effectiveUser}
               questions={deptSpiritualQuestions}
               onNotice={(msg) => {
                 setActionError(null);
@@ -5190,13 +5602,13 @@ export function DepartmentPortal({
 
           {activeTab === 'contributions' && dept === 'finance_property' && (
             <AdminContributionsSection
-              user={user}
+              user={effectiveUser}
               contributions={deptContributions}
               paymentSubmissions={deptPaymentSubmissions}
               propertyItems={deptPropertyItems}
               propertyLoans={deptPropertyLoans}
               studentAccounts={[]}
-              studentDirectory={studentDirectory}
+              studentDirectory={effectiveStudentDirectory}
               onNotice={(msg) => {
                 setActionError(null);
                 setActionNotice(msg);
@@ -5213,7 +5625,7 @@ export function DepartmentPortal({
              =============================================================== */}
           {activeTab === 'notifications' && (
             <StudentNotificationManager
-              senderUid={user.uid}
+              senderUid={effectiveUser.uid}
               senderDepartment={dept}
               senderName={cfg.nameAm}
               notifications={deptNotifications}

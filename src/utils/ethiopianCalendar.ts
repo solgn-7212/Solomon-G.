@@ -106,13 +106,48 @@ export function jdnToEthiopian(jdn: number): EthiopianDateParts {
   };
 }
 
+export const ETHIOPIAN_WEEKDAYS_AM = [
+  'እሑድ',
+  'ሰኞ',
+  'ማክሰኞ',
+  'ረቡዕ',
+  'ሐሙስ',
+  'ዓርብ',
+  'ቅዳሜ',
+] as const;
+
+export function isEthiopianLeapYear(ethYear: number): boolean {
+  return ((ethYear % 4) + 4) % 4 === 3;
+}
+
+export function getEthiopianDaysInMonth(ethYear: number, ethMonth: number): number {
+  if (ethMonth === 13) return isEthiopianLeapYear(ethYear) ? 6 : 5;
+  return 30;
+}
+
+export function getEthiopianWeekdayFromJdn(jdn: number): number {
+  // JDN 0 = Monday; (jdn + 1) % 7 gives 0 = Sunday .. 6 = Saturday
+  return (((jdn + 1) % 7) + 7) % 7;
+}
+
+export function getEthiopianWeekdayAmFromJdn(jdn: number): string {
+  return ETHIOPIAN_WEEKDAYS_AM[getEthiopianWeekdayFromJdn(jdn)] || ETHIOPIAN_WEEKDAYS_AM[0];
+}
+
 export function getEthiopianDateFromJsDate(date = new Date()): EthiopianDateParts {
   const jdn = gregorianToJdn(date.getFullYear(), date.getMonth() + 1, date.getDate());
   return jdnToEthiopian(jdn);
 }
 
-export function formatEthiopianDateAm(parts: EthiopianDateParts): string {
-  return `${parts.monthName} ${parts.day}, ${parts.year} ዓ.ም.`;
+export function formatEthiopianDateAm(parts: EthiopianDateParts, includeWeekday = false): string {
+  const base = `${parts.monthName} ${parts.day}፣ ${parts.year} ዓ.ም.`;
+  if (!includeWeekday) return base;
+  const jdn = ethiopianToJdn(parts.year, parts.month, parts.day);
+  return `${getEthiopianWeekdayAmFromJdn(jdn)}፣ ${base}`;
+}
+
+export function formatEthiopianDateShortAm(parts: EthiopianDateParts): string {
+  return `${parts.monthName} ${parts.day}`;
 }
 
 export function formatGregorianDateIsoFromJdn(jdn: number): string {
@@ -120,6 +155,165 @@ export function formatGregorianDateIsoFromJdn(jdn: number): string {
   const mm = String(g.month).padStart(2, '0');
   const dd = String(g.day).padStart(2, '0');
   return `${g.year}-${mm}-${dd}`;
+}
+
+export function ethiopianToIsoDate(year: number, month: number, day: number): string {
+  const clampedMonth = Math.max(1, Math.min(13, Math.trunc(month)));
+  const maxDay = getEthiopianDaysInMonth(year, clampedMonth);
+  const clampedDay = Math.max(1, Math.min(maxDay, Math.trunc(day)));
+  return formatGregorianDateIsoFromJdn(ethiopianToJdn(year, clampedMonth, clampedDay));
+}
+
+export function getTodayIsoDate(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getTodayEthiopianParts(now = new Date()): EthiopianDateParts {
+  return getEthiopianDateFromJsDate(now);
+}
+
+export function getTodayEthiopianAm(includeWeekday = false, now = new Date()): string {
+  return formatEthiopianDateAm(getTodayEthiopianParts(now), includeWeekday);
+}
+
+export function getCurrentEthiopianYear(now = new Date()): number {
+  return getTodayEthiopianParts(now).year;
+}
+
+export function getCurrentEthiopianAcademicYearAm(now = new Date()): string {
+  return `${getCurrentEthiopianYear(now)} ዓ.ም.`;
+}
+
+export function getCurrentEthiopianMonthLabelAm(now = new Date()): string {
+  const parts = getTodayEthiopianParts(now);
+  const mName = parts.month === 13 ? ETHIOPIAN_MONTH_NAMES[0] : parts.monthName;
+  const y = parts.month === 13 ? parts.year + 1 : parts.year;
+  return `${mName} ${y} ዓ.ም.`;
+}
+
+export function isoDateToEthiopian(dateStr: string | undefined | null): EthiopianDateParts | null {
+  const trimmed = (dateStr || '').trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (!dateOnly) return null;
+  const gy = Number(dateOnly[1]);
+  const gm = Number(dateOnly[2]);
+  const gd = Number(dateOnly[3]);
+  if (!Number.isFinite(gy) || !Number.isFinite(gm) || !Number.isFinite(gd) || gm < 1 || gm > 12 || gd < 1 || gd > 31) {
+    return null;
+  }
+  return jdnToEthiopian(gregorianToJdn(gy, gm, gd));
+}
+
+export function getEthiopianAcademicYearFromIso(dateStr: string | undefined | null): number | null {
+  const eth = isoDateToEthiopian(dateStr);
+  return eth ? eth.year : null;
+}
+
+export function formatIsoToEthiopianAm(
+  dateStr: string | undefined | null,
+  options?: { includeWeekday?: boolean; short?: boolean; fallback?: string }
+): string {
+  const fallback = options?.fallback ?? '—';
+  const trimmed = (dateStr || '').trim();
+  if (!trimmed) return fallback;
+  const parts = isoDateToEthiopian(trimmed);
+  if (!parts) return trimmed;
+  if (options?.short) {
+    return `${parts.monthName} ${parts.day}`;
+  }
+  return formatEthiopianDateAm(parts, Boolean(options?.includeWeekday));
+}
+
+function toJsDateOrNull(value: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const d = new Date(trimmed);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === 'object') {
+    const maybeToDate = (value as { toDate?: () => Date }).toDate;
+    if (typeof maybeToDate === 'function') {
+      try {
+        const d = maybeToDate.call(value);
+        return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+      } catch {
+        return null;
+      }
+    }
+    const maybeSeconds = (value as { seconds?: number }).seconds;
+    if (typeof maybeSeconds === 'number' && Number.isFinite(maybeSeconds)) {
+      const d = new Date(maybeSeconds * 1000);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+  }
+  return null;
+}
+
+export function formatDateTimeToEthiopianAm(
+  value: unknown,
+  options?: { includeTime?: boolean; includeWeekday?: boolean; emptyLabel?: string }
+): string {
+  const emptyLabel = options?.emptyLabel ?? '—';
+  const includeTime = options?.includeTime ?? true;
+  // Handle pure YYYY-MM-DD strings without UTC timezone off-by-one shifts
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return formatIsoToEthiopianAm(value, {
+      includeWeekday: options?.includeWeekday,
+      fallback: emptyLabel,
+    });
+  }
+  const d = toJsDateOrNull(value);
+  if (!d) return emptyLabel;
+  const eth = getEthiopianDateFromJsDate(d);
+  const dateText = formatEthiopianDateAm(eth, Boolean(options?.includeWeekday));
+  if (!includeTime) return dateText;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${dateText} · ${hh}:${mm}`;
+}
+
+export function formatTimeOnlyAm(value: unknown): string {
+  const d = toJsDateOrNull(value);
+  if (!d) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatEthiopianDayDividerLabel(ms: number): string {
+  if (!ms) return 'ዛሬ';
+  const d = new Date(ms);
+  const now = new Date();
+  const targetJdn = gregorianToJdn(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  const todayJdn = gregorianToJdn(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  if (targetJdn === todayJdn) return 'ዛሬ';
+  if (targetJdn === todayJdn - 1) return 'ትናንት';
+  return formatEthiopianDateAm(jdnToEthiopian(targetJdn));
+}
+
+export function formatDateTimePreviewAm(ms: number): string {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const targetJdn = gregorianToJdn(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  const todayJdn = gregorianToJdn(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  if (targetJdn === todayJdn) {
+    return formatTimeOnlyAm(d);
+  }
+  return formatEthiopianDateShortAm(jdnToEthiopian(targetJdn));
 }
 
 export const DEFAULT_MONTHLY_DUES_SETTINGS = {

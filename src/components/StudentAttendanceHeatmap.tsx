@@ -8,6 +8,18 @@ import {
 } from 'lucide-react';
 import { DEPT_WORKSPACE_CONFIGS } from '../data/departmentWorkspaces';
 import { AttendanceRecord, AttendanceStatus, OfficialDepartment } from '../types';
+import {
+  ETHIOPIAN_MONTH_NAMES,
+  ethiopianToIsoDate,
+  ethiopianToJdn,
+  formatIsoToEthiopianAm,
+  getCurrentEthiopianYear,
+  getEthiopianAcademicYearFromIso,
+  getEthiopianDaysInMonth,
+  getEthiopianWeekdayFromJdn,
+  getTodayIsoDate,
+  isoDateToEthiopian,
+} from '../utils/ethiopianCalendar';
 
 interface StudentAttendanceHeatmapProps {
   attendanceRecords: AttendanceRecord[];
@@ -15,32 +27,13 @@ interface StudentAttendanceHeatmapProps {
 }
 
 interface AcademicMonthSpec {
-  year: number;
-  month: number; // 1-12
-  monthKey: string; // YYYY-MM
+  year: number; // Ethiopian year
+  month: number; // 1..13
+  monthKey: string; // ETH: YYYY-MM
   nameAm: string;
-  shortEn: string;
 }
 
-const ACADEMIC_MONTH_DEFS: Array<{
-  month: number;
-  yearOffset: 0 | 1;
-  nameAm: string;
-  shortEn: string;
-}> = [
-  { month: 9, yearOffset: 0, nameAm: 'መስከረም', shortEn: 'Sep' },
-  { month: 10, yearOffset: 0, nameAm: 'ጥቅምት', shortEn: 'Oct' },
-  { month: 11, yearOffset: 0, nameAm: 'ኅዳር', shortEn: 'Nov' },
-  { month: 12, yearOffset: 0, nameAm: 'ታኅሣሥ', shortEn: 'Dec' },
-  { month: 1, yearOffset: 1, nameAm: 'ጥር', shortEn: 'Jan' },
-  { month: 2, yearOffset: 1, nameAm: 'የካቲት', shortEn: 'Feb' },
-  { month: 3, yearOffset: 1, nameAm: 'መጋቢት', shortEn: 'Mar' },
-  { month: 4, yearOffset: 1, nameAm: 'ሚያዝያ', shortEn: 'Apr' },
-  { month: 5, yearOffset: 1, nameAm: 'ግንቦት', shortEn: 'May' },
-  { month: 6, yearOffset: 1, nameAm: 'ሰኔ', shortEn: 'Jun' },
-  { month: 7, yearOffset: 1, nameAm: 'ሐምሌ', shortEn: 'Jul' },
-  { month: 8, yearOffset: 1, nameAm: 'ነሐሴ', shortEn: 'Aug' },
-];
+const ETH_ACADEMIC_MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const;
 
 const WEEKDAY_HEADERS_AM = ['ሰ', 'ማ', 'ረ', 'ሐ', 'ዓ', 'ቅ', 'እ'];
 
@@ -86,38 +79,14 @@ const STATUS_META: Record<
   },
 };
 
-function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function getMondayFirstOffsetEth(ethYear: number, ethMonth: number): number {
+  const jdn = ethiopianToJdn(ethYear, ethMonth, 1);
+  const weekday = getEthiopianWeekdayFromJdn(jdn); // 0=Sun..6=Sat
+  return (weekday + 6) % 7; // 0=Mon..6=Sun
 }
 
-function getAcademicStartYearFromDate(dateStr: string): number | null {
-  const match = /^(\d{4})-(\d{2})/.exec(dateStr);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return null;
-  }
-  return month >= 9 ? year : year - 1;
-}
-
-function getDaysInMonth(year: number, month: number): number {
-  return new Date(year, month, 0).getDate();
-}
-
-function getMondayFirstOffset(year: number, month: number): number {
-  // JS getDay(): 0 = Sun, 1 = Mon ... 6 = Sat -> convert to 0 = Mon ... 6 = Sun
-  const jsDay = new Date(year, month - 1, 1).getDay();
-  return (jsDay + 6) % 7;
-}
-
-function formatAcademicYearLabel(startYear: number): string {
-  const ethYear = startYear - 7;
-  return `${startYear}/${String(startYear + 1).slice(-2)} (${ethYear} ዓ.ም.)`;
+function formatAcademicYearLabel(ethYear: number): string {
+  return `${ethYear} ዓ.ም.`;
 }
 
 function pickPrimaryStatus(records: AttendanceRecord[]): AttendanceStatus {
@@ -135,29 +104,26 @@ export function StudentAttendanceHeatmap({
   attendanceRecords,
   studentName,
 }: StudentAttendanceHeatmapProps) {
-  const todayIso = useMemo(() => getTodayIso(), []);
-  const currentAcademicStartYear = useMemo(
-    () => getAcademicStartYearFromDate(todayIso) ?? new Date().getFullYear(),
-    [todayIso]
-  );
+  const todayIso = useMemo(() => getTodayIsoDate(), []);
+  const currentAcademicStartYear = useMemo(() => getCurrentEthiopianYear(), []);
 
-  // Available academic years derived from records + current academic year
+  // Available Ethiopian academic years derived from records + current Ethiopian year
   const availableAcademicYears = useMemo(() => {
     const yearSet = new Set<number>([currentAcademicStartYear]);
     for (const rec of attendanceRecords) {
-      const startYr = getAcademicStartYearFromDate(rec.sessionDate);
-      if (startYr !== null) {
-        yearSet.add(startYr);
+      const ethYr = getEthiopianAcademicYearFromIso(rec.sessionDate);
+      if (ethYr !== null) {
+        yearSet.add(ethYr);
       }
     }
     return Array.from(yearSet).sort((a, b) => b - a);
   }, [attendanceRecords, currentAcademicStartYear]);
 
-  // Default to the most recent academic year that actually has records (or current year)
+  // Default to the most recent Ethiopian year that actually has records (or current year)
   const initialAcademicYear = useMemo(() => {
     if (attendanceRecords.length > 0) {
       const yearsWithData = attendanceRecords
-        .map((r) => getAcademicStartYearFromDate(r.sessionDate))
+        .map((r) => getEthiopianAcademicYearFromIso(r.sessionDate))
         .filter((y): y is number => y !== null)
         .sort((a, b) => b - a);
       if (yearsWithData.length > 0) {
@@ -189,9 +155,20 @@ export function StudentAttendanceHeatmap({
     }
   }, [attendanceRecords.length, initialAcademicYear]);
 
-  // Academic year bounds: Sep 01 of startYear -> Aug 31 of startYear + 1
-  const yearStartIso = `${selectedStartYear}-09-01`;
-  const yearEndIso = `${selectedStartYear + 1}-08-31`;
+  // Ethiopian academic year bounds: Meskerem 1 of selectedStartYear -> Pagume 5/6 of selectedStartYear
+  const yearStartIso = useMemo(
+    () => ethiopianToIsoDate(selectedStartYear, 1, 1),
+    [selectedStartYear]
+  );
+  const yearEndIso = useMemo(
+    () =>
+      ethiopianToIsoDate(
+        selectedStartYear,
+        13,
+        getEthiopianDaysInMonth(selectedStartYear, 13)
+      ),
+    [selectedStartYear]
+  );
 
   const recordsInAcademicYear = useMemo(() => {
     return attendanceRecords.filter(
@@ -219,7 +196,7 @@ export function StudentAttendanceHeatmap({
     return recordsInAcademicYear.filter((r) => r.department === departmentFilter);
   }, [recordsInAcademicYear, departmentFilter]);
 
-  // Group records by YYYY-MM-DD and YYYY-MM
+  // Group records by YYYY-MM-DD (ISO) and Ethiopian YYYY-MM
   const { byDate, byMonth } = useMemo(() => {
     const dateMap = new Map<string, AttendanceRecord[]>();
     const monthMap = new Map<string, AttendanceRecord[]>();
@@ -228,25 +205,26 @@ export function StudentAttendanceHeatmap({
       dateList.push(rec);
       dateMap.set(rec.sessionDate, dateList);
 
-      const mKey = rec.sessionDate.slice(0, 7);
-      const monthList = monthMap.get(mKey) ?? [];
-      monthList.push(rec);
-      monthMap.set(mKey, monthList);
+      const ethParts = isoDateToEthiopian(rec.sessionDate);
+      if (ethParts) {
+        const mKey = `${ethParts.year}-${String(ethParts.month).padStart(2, '0')}`;
+        const monthList = monthMap.get(mKey) ?? [];
+        monthList.push(rec);
+        monthMap.set(mKey, monthList);
+      }
     }
     return { byDate: dateMap, byMonth: monthMap };
   }, [filteredRecords]);
 
-  // 12 academic month definitions
+  // 13 Ethiopian months (1..12 + 13 Pagume)
   const academicMonths: AcademicMonthSpec[] = useMemo(() => {
-    return ACADEMIC_MONTH_DEFS.map((def) => {
-      const year = selectedStartYear + def.yearOffset;
-      const monthKey = `${year}-${String(def.month).padStart(2, '0')}`;
+    return ETH_ACADEMIC_MONTH_NUMBERS.map((ethMonth) => {
+      const monthKey = `${selectedStartYear}-${String(ethMonth).padStart(2, '0')}`;
       return {
-        year,
-        month: def.month,
+        year: selectedStartYear,
+        month: ethMonth,
         monthKey,
-        nameAm: def.nameAm,
-        shortEn: def.shortEn,
+        nameAm: ETHIOPIAN_MONTH_NAMES[ethMonth - 1],
       };
     });
   }, [selectedStartYear]);
@@ -477,7 +455,7 @@ export function StudentAttendanceHeatmap({
       <div className="px-4 sm:px-6 py-3.5 border-b border-[#DFCFAF] bg-[#FBF4E2]/55 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs font-bold text-[#1F1915]">
-            የ12ቱ ወራት የወር በወር ንጽጽር
+            የ13ቱ የኢትዮጵያ ወራት የወር በወር ንጽጽር
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#3D3329]">
             {(['present', 'absent'] as AttendanceStatus[]).map((st) => {
@@ -509,8 +487,8 @@ export function StudentAttendanceHeatmap({
           </div>
         </div>
 
-        {/* 12-Month Trend Bars */}
-        <div className="grid grid-cols-6 sm:grid-cols-12 gap-1.5">
+        {/* 13-Month Trend Bars */}
+        <div className="grid grid-cols-4 sm:grid-cols-[repeat(13,minmax(0,1fr))] gap-1.5">
           {academicMonths.map((mSpec) => {
             const recs = byMonth.get(mSpec.monthKey) ?? [];
             const total = recs.length;
@@ -541,8 +519,8 @@ export function StudentAttendanceHeatmap({
                 disabled={total === 0}
                 title={
                   pct !== null
-                    ? `${mSpec.nameAm} ${mSpec.year}: ${attended}/${total} (${pct}%)`
-                    : `${mSpec.nameAm} ${mSpec.year}: መረጃ የለም`
+                    ? `${mSpec.nameAm} ${mSpec.year} ዓ.ም.: ${attended}/${total} (${pct}%)`
+                    : `${mSpec.nameAm} ${mSpec.year} ዓ.ም.: መረጃ የለም`
                 }
                 className={`p-1.5 rounded border text-center transition-colors ${
                   isMonthFocused
@@ -582,14 +560,14 @@ export function StudentAttendanceHeatmap({
         ) : (
           <div className="flex items-center justify-between gap-2 text-xs text-[#5C4E3D]">
             <span className="tabular-nums">
-              የተመዘገቡ ወራት፡ {visibleCalendarMonths.length} / 12
+              የተመዘገቡ ወራት፡ {visibleCalendarMonths.length} / 13
             </span>
             <button
               type="button"
               onClick={() => setShowAllCalendarMonths((v) => !v)}
               className="text-xs font-semibold text-[#0B53A6] hover:underline cursor-pointer"
             >
-              {showAllCalendarMonths ? 'የተመዘገቡትን ወራት ብቻ አሳይ' : 'ሁሉንም 12 ወራት አሳይ'}
+              {showAllCalendarMonths ? 'የተመዘገቡትን ወራት ብቻ አሳይ' : 'ሁሉንም 13 ወራት አሳይ'}
             </button>
           </div>
         )}
@@ -597,8 +575,8 @@ export function StudentAttendanceHeatmap({
         {visibleCalendarMonths.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
           {visibleCalendarMonths.map((mSpec) => {
-            const daysInMonth = getDaysInMonth(mSpec.year, mSpec.month);
-            const offset = getMondayFirstOffset(mSpec.year, mSpec.month);
+            const daysInMonth = getEthiopianDaysInMonth(mSpec.year, mSpec.month);
+            const offset = getMondayFirstOffsetEth(mSpec.year, mSpec.month);
             const monthRecs = byMonth.get(mSpec.monthKey) ?? [];
             const monthAttended = monthRecs.filter(
               (r) => r.status === 'present' || r.status === 'late'
@@ -633,7 +611,7 @@ export function StudentAttendanceHeatmap({
                       {mSpec.nameAm}
                     </span>
                     <span className="text-[11px] font-mono tabular-nums text-[#5C4E3D] ml-1.5">
-                      {mSpec.shortEn} {mSpec.year}
+                      {mSpec.year} ዓ.ም.
                     </span>
                   </div>
                   <span
@@ -691,7 +669,8 @@ export function StudentAttendanceHeatmap({
 
                     {Array.from({ length: daysInMonth }).map((_, dayIdx) => {
                       const dayNum = dayIdx + 1;
-                      const dateIso = `${mSpec.monthKey}-${String(dayNum).padStart(2, '0')}`;
+                      const dateIso = ethiopianToIsoDate(mSpec.year, mSpec.month, dayNum);
+                      const ethDateLabel = `${mSpec.nameAm} ${dayNum}፣ ${mSpec.year} ዓ.ም.`;
                       const dayRecords = byDate.get(dateIso);
                       const isToday = dateIso === todayIso;
                       const isSelected = selectedDateKey === dateIso;
@@ -700,7 +679,7 @@ export function StudentAttendanceHeatmap({
                         return (
                           <div
                             key={dateIso}
-                            title={`${dateIso} — መርሐግብር የለም`}
+                            title={`${ethDateLabel} — መርሐግብር የለም`}
                             className={`aspect-square rounded-[3px] border flex items-center justify-center text-[9px] font-mono tabular-nums select-none ${
                               isToday
                                 ? 'border-[#0B53A6] bg-[#EFF6FF] text-[#0B53A6] font-bold'
@@ -729,8 +708,8 @@ export function StudentAttendanceHeatmap({
                             setFocusedMonthKey(null);
                             setSelectedDateKey(isSelected ? null : dateIso);
                           }}
-                          title={`${dateIso}: ${tooltipSummary}`}
-                          aria-label={`${dateIso}: ${tooltipSummary}`}
+                          title={`${ethDateLabel}: ${tooltipSummary}`}
+                          aria-label={`${ethDateLabel}: ${tooltipSummary}`}
                           className={`relative aspect-square rounded-[3px] border flex items-center justify-center text-[9px] font-mono tabular-nums font-bold cursor-pointer transition-transform ${
                             meta.cellCls
                           } ${
@@ -763,9 +742,9 @@ export function StudentAttendanceHeatmap({
             <div className="px-4 py-2.5 bg-[#FBF4E2] border-b border-[#DFCFAF] flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-[#0B53A6] font-mono tabular-nums">
                 {selectedDateKey
-                  ? `❖ የተመረጠው ቀን ዝርዝር · ${selectedDateKey} (${inspectedRecords.length} መርሐግብር)`
+                  ? `❖ የተመረጠው ቀን ዝርዝር · ${formatIsoToEthiopianAm(selectedDateKey, { includeWeekday: true })} (${inspectedRecords.length} መርሐግብር)`
                   : focusedMonthSpec
-                  ? `❖ የ${focusedMonthSpec.nameAm} (${focusedMonthSpec.year}) መርሐግብሮች (${inspectedRecords.length})`
+                  ? `❖ የ${focusedMonthSpec.nameAm} (${focusedMonthSpec.year} ዓ.ም.) መርሐግብሮች (${inspectedRecords.length})`
                   : 'ዝርዝር'}
               </p>
               <button
@@ -796,7 +775,9 @@ export function StudentAttendanceHeatmap({
                         {rec.sessionTitle}
                       </p>
                       <p className="text-[11px] text-[#5C4E3D]">
-                        <span className="font-mono tabular-nums">{rec.sessionDate}</span>
+                        <span className="font-mono tabular-nums">
+                          {formatIsoToEthiopianAm(rec.sessionDate, { includeWeekday: true })}
+                        </span>
                         {' · '}
                         <span>{deptName}</span>
                         {rec.notes ? ` · ማስታወሻ፡ ${rec.notes}` : ''}
